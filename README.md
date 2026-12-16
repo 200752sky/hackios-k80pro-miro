@@ -13,31 +13,28 @@ K90（`annibale`）与 K80 Pro（`miro`）同为 SM8750 平台，Wi‑Fi 同为 
 - 原生 ath12k + LinuxKPI 的 Wi‑Fi 架构
 - 工具链（IPSW/AEA、mkbootimg、mkapfs、IPSW profile、预链接内核打包）
 
-需要为 `miro` 单独完成的部分：
+## 2. 支持状态
 
-| 模块 | 与 K90 的差异 | 现状 |
+✅ 支持　　🟡 部分支持　　❌ 暂不支持 / 不列入目标
+
+| 状态 | 功能 | 说明 |
 |---|---|---|
-| 启动到 iOS 用户态 | — | ✅ 已能启动到 iOS 26.6.2 (23G90) 桌面并日常使用；当前测试 payload 见状态记录 |
-| 面板 / 显示 / GPU | Novatek DDIC，1440×3200 @120 Hz，cmd mode + DSC | ✅ 面板、Metal、视频硬解可用；B 站缓存行流式 YUV + 消闪（pk76） |
-| 触摸 | Focaltech FT3683G（SPI / 手工位操作） | ✅ 单指与多指；720 节点电容图 8 连通分割，独立 finger slot 0..2 实测 |
-| Wi‑Fi / PCIe | `peach`（`bd_p81.elf`），K90 为 `kiwi` | ✅ 2.4G+5G 双扫描合并、5G 自动连接、Wi‑Fi 重开恢复扫描 |
-| 蓝牙 | Brahma `brhbtfw20.tlv` / `brhbtnv20.bin` | ✅ Brahma 固件下载、bluetoothd/HCI/LE 打通；A2DP 路由通，音质仍受 115200 带宽限制 |
-| 存储 / 根文件系统 | 走 miro 的 UFS/APFS + loader 交还 | ✅ APFS root 可启动；UFS native + Auto‑Hibern8 已启用（loader_return reason 13 保护） |
-| 内核 | XNU 12377（arm64），补丁随版本漂移 | ✅ boot-defaults、UFS backport、多点触控、降温 profile 均已并入当前测试内核 |
-| 用户态 | — | ✅ 桌面、多个 App（含汽水音乐/Audion/TrollStore 安装 App）、音视频 |
+| ✅ | 系统与基础界面 | 已启动 iOS 26.6.2（23G90）到锁屏/桌面；设置与已安装 App 可进入使用 |
+| ✅ | 应用安装（TrollStore） | 预装 TrollStore，可打开并直接安装解密后的 `.ipa` / `.tipa`；已装汽水音乐、Audion 等 |
+| ✅ | Wi‑Fi | 2.4G + 5G 双扫描合并、5G 自动连接、重启自动重连、Wi‑Fi 关闭再打开恢复扫描 |
+| 🟡 | 蓝牙与音频 | Brahma 固件下载、iOS bluetoothd/HCI、LE 扫描、开关重连可用；A2DP 路由已通，但 **115200 UART 带宽**导致音质仍刺耳（未解决） |
+| ✅ | 触摸与按键 | Focaltech FT3683G 多点触控可用（单指 / 双指 / 三指，slot 0–2 已实测）；按键与自动解锁沿用已有支持 |
+| 🟡 | 图形与显示 | 1440×3200 @120 Hz 硬件渲染、Metal、视频硬解可用；B 站缓存行流式 + 消闪约 47–56 fps；未做全量 3D 性能验收 |
+| ✅ | 存储与 UFS | APFS root 可启动；UFS native（LUN 0–5）与 **Auto‑Hibern8** 已启用；loader 交还保护已补 `loader_return` reason 13 |
+| ✅ | 内核与启动 | XNU 12377 可启动并正常重启回到 loader；boot‑defaults 机制已移植（miro 最小表仅 `ufs_native_auto_hibern8=2`） |
+| 🟡 | 电池与温控 | 降温 profile（`touch_poll_us=4000`、`fb_threads=2`、`cpufreq_mhz=2400`）降低待机 CPU 峰值；**充电时电池仍可到约 46 °C**；电池温度护栏、长时功耗/延迟未测 |
+| ❌ | 暂未实现 / 未验证 | 蜂窝网络/5G、相机、传感器、定位、隔空投送、屏幕镜像、CarPlay、双系统切换等当前 miro 版本未做 |
 
-### 2026-12-16 已修复功能（摘要）
-
-- **Wi‑Fi**：2.4G + 5G 双扫描合并、`vdev_start` 5G 信道表修复、扫描目标保留全部 BSS、Wi‑Fi 关闭再打开恢复扫描。
-- **蓝牙**：Brahma 固件（`brhbtfw20.tlv`/`brhbtnv20.bin`）适配、2 ms pacing、NVM `cresp=6` 容错、HCI reset、LE scan、launchd 缓存合并、BlueTool 替身、iOS bluetoothd 通道与 HCI 流量；修复重开扫描；A2DP 路由修复（路由通，音质仍有已知限制）。
-- **TrollStore**：root 增加 `/annibale/Applications/TrollStore.app`，清理旧容器后重新注册并成功打开。
-- **UFS Auto‑Hibern8 与 boot‑defaults**：移植 K90 v0.3.3 UFS 驱动；修复 miro 的 `unit6`（512B 无 GPT）导致 `ufs_native_map()` 全部回退 loader 的问题；`annibale_ufs_quiesce()` 改 bool 并在失败时保留资源；默认值表只放 `ufs_native_auto_hibern8=2`。
-- **屏幕多点触控**：`annibale_fts.c` 从单质心改为 8 连通多峰分割 + 逐指槽位追踪；日志已见 slot 0/1/2。
-- **降温 profile**：`touch_poll_us=4000`、`fb_threads=2`、`cpufreq_mhz=2400`，保留 120 Hz 与 GPU 策略；实测待机 CPU 频率显著下降。
+<!-- 版式参照支持状态截图；状态按 miro 实际验证结果填写，未照抄其他项目的能力。 -->
 
 详情、日志证据、限制和当前 payload/kernel SHA 见 [docs/CURRENT_STATUS_20261216.md](docs/CURRENT_STATUS_20261216.md)。
 
-## 2. 关键硬件事实（只读实测）
+## 3. 关键硬件事实（只读实测）
 
 - **SoC**：SM8750（`sun` v2，`soc_id=0x26a`），机型 `xiaomi,miro` / `REDMI K80 Pro`
 - **面板**：`qcom,mdss_dsi_o11u_42_02_0b_dsc_cmd`，1440×3200，cmd mode + DSC 1.2，4 lane，30 bpp，默认 120 Hz；reset GPIO 98，ESD GPIO 87，亮度 `bl_ctrl_dcs`（max `0x3fff`）
@@ -49,7 +46,7 @@ K90（`annibale`）与 K80 Pro（`miro`）同为 SM8750 平台，Wi‑Fi 同为 
 
 详细来源与提取命令见 [`docs/J123_FACTS.md`](docs/J123_FACTS.md) 与 [`docs/EXTRACT.md`](docs/EXTRACT.md)。
 
-## 3. 仓库结构
+## 4. 仓库结构
 
 | 路径 | 内容 |
 |---|---|
@@ -64,7 +61,7 @@ K90（`annibale`）与 K80 Pro（`miro`）同为 SM8750 平台，Wi‑Fi 同为 
 
 > 脚本中保留了大量开发机绝对路径（如 `G:\ios26\...`、`/home/...`），仅作过程留档；复用前请按本机环境修改。
 
-## 4. 未纳入仓库的内容
+## 5. 未纳入仓库的内容
 
 以下内容体积大、属于第三方专有材料或仅与本机相关，已通过 [`.gitignore`](.gitignore) 排除，不在仓库与任何分发物中：
 
@@ -73,17 +70,17 @@ K90（`annibale`）与 K80 Pro（`miro`）同为 SM8750 平台，Wi‑Fi 同为 
 - `work/`（参考仓库克隆、构建树、IPSW 解包）、`boot26_fd_modules/`、`boot26_esp/`、`vr/`、`autolog/`、`vidframes*/`
 - 构建与实验日志：`*.log`、`*.dis`、`*.o`、`*.out`、`*.txt`
 
-## 5. 参考与致谢
+## 6. 参考与致谢
 
 - [iola1999/hackios-redmi-k90-annibale](https://github.com/iola1999/hackios-redmi-k90-annibale)：K90 的 iOS 26 发行工程，本项目的基线与结构参照
 - [oosexgang](https://github.com/oosexgang)：HackiOS 内核（XNU 移植）、loader、用户态适配与图形工具
 - [Project Silicium](https://github.com/Project-Silicium)：Mu‑Silicium UEFI
 
-## 6. 许可
+## 7. 许可
 
 本仓库的原创脚本、补丁与文档采用 MIT 许可证，见 [`LICENSE`](LICENSE)；`assets/` 等源自第三方项目的文件版权归各自作者所有，沿用原项目许可。
 
-## 7. 免责声明
+## 8. 免责声明
 
 - 本项目处于实验阶段，按现状提供，不附带任何明示或默示的担保。
 - 解锁 bootloader、修改分区表或刷入第三方镜像存在风险，可能导致数据丢失、设备无法启动或影响保修；操作前请自行完整备份并评估风险。
