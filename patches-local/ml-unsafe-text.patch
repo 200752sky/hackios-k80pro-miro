@@ -1,0 +1,37 @@
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+index 07143d5..6833b3d 100644
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -104,8 +104,8 @@ SECURITY_READ_ONLY_LATE(uint64_t) cluster_pio_ro_ctl_mask_glb = 0;
+ #include <kern/kpc.h>
+ #endif /* CONFIG_CPU_COUNTERS */
+ 
+-#define MPIDR_CPU_ID(mpidr_el1_val)             (((mpidr_el1_val) & MPIDR_AFF0_MASK) >> MPIDR_AFF0_SHIFT)
+-#define MPIDR_CLUSTER_ID(mpidr_el1_val)         (((mpidr_el1_val) & MPIDR_AFF1_MASK) >> MPIDR_AFF1_SHIFT)
++#define MPIDR_CPU_ID(mpidr_el1_val)             (((mpidr_el1_val) & MPIDR_AFF1_MASK) >> MPIDR_AFF1_SHIFT)
++#define MPIDR_CLUSTER_ID(mpidr_el1_val)         (((mpidr_el1_val) & MPIDR_AFF2_MASK) >> MPIDR_AFF2_SHIFT)
+ 
+ #if HAS_CLUSTER
+ static uint8_t cluster_initialized = 0;
+@@ -1414,7 +1414,7 @@ ml_get_boot_cluster_type(void)
+ int
+ ml_get_cpu_number(uint32_t phys_id)
+ {
+-	phys_id &= MPIDR_AFF1_MASK | MPIDR_AFF0_MASK;
++	phys_id &= MPIDR_AFF2_MASK | MPIDR_AFF1_MASK | MPIDR_AFF0_MASK;
+ 
+ 	for (unsigned i = 0; i < topology_info.num_cpus; i++) {
+ 		if (topology_info.cpus[i].phys_id == phys_id) {
+@@ -3376,7 +3376,11 @@ static bool SECURITY_READ_ONLY_LATE(_unsafe_kernel_text) = false;
+ __mockable bool
+ ml_unsafe_kernel_text(void)
+ {
+-	assert(_unsafe_kernel_text_initialized);
++	/* miro: our ADT carries no kernel-ctrr-to-be-enabled, so the iBoot hand-off
++	 * never marks this tunable initialized; report the safe value instead of asserting. */
++	if (!_unsafe_kernel_text_initialized) {
++		return false;
++	}
+ 	return _unsafe_kernel_text;
+ }
+ 

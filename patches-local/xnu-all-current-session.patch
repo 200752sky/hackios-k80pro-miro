@@ -1,0 +1,806 @@
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index ffe7ce0..c5067f3 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1,3 +1,6 @@
++#include <kern/early_boot_progress.h>
++#include <kern/boot_progress.h>
++extern void boot_progress_log(const char *);
+ /*
+  * Copyright (c) 2000-2021 Apple Inc. All rights reserved.
+  *
+@@ -481,9 +484,107 @@ bsd_rooted_ramdisk(void)
+  * of the tro_ucred field so that the uthread structure can be
+  * used like any other.
+  */
++#if DEVELOPMENT || DEBUG
++extern kern_return_t OSKextLoadKextWithIdentifier(const char *identifier);
++volatile int native_apfs_load_status = -1;
++volatile uint32_t native_apfs_registered = 0;
++volatile uintptr_t native_apfs_vfsops = 0;
++
++__attribute__((noinline)) void
++native_apfs_probe_checkpoint(void)
++{
++	__asm__ volatile("" ::: "memory");
++}
++
++static void
++native_apfs_load_probe(void)
++{
++	int enabled = 0;
++	if (!PE_parse_boot_argn("offline-apfs-load", &enabled, sizeof(enabled)) || !enabled) {
++		return;
++	}
++	native_apfs_load_status = OSKextLoadKextWithIdentifier("com.apple.filesystems.apfs");
++	mount_list_lock();
++	for (struct vfstable *entry = vfsconf; entry; entry = entry->vfc_next) {
++		if (!strncmp(entry->vfc_name, "apfs", MFSNAMELEN)) {
++			native_apfs_registered = 1;
++			native_apfs_vfsops = (uintptr_t)entry->vfc_vfsops;
++			break;
++		}
++	}
++	mount_list_unlock();
++	native_apfs_probe_checkpoint();
++}
++
++volatile int native_iogpu_load_status = -1;
++
++__attribute__((noinline)) void
++native_iogpu_probe_checkpoint(void)
++{
++	__asm__ volatile("" ::: "memory");
++}
++
++static void
++native_iogpu_load_probe(void)
++{
++	int enabled = 0;
++	if (!PE_parse_boot_argn("offline-iogpu-load", &enabled, sizeof(enabled)) || !enabled) {
++		return;
++	}
++	native_iogpu_load_status = OSKextLoadKextWithIdentifier("com.apple.iokit.IOGPUFamily");
++	native_iogpu_probe_checkpoint();
++}
++
++volatile int native_mobile_graphics_load_status = -1;
++
++__attribute__((noinline)) void
++native_mobile_graphics_probe_checkpoint(void)
++{
++	__asm__ volatile("" ::: "memory");
++}
++
++static void
++native_mobile_graphics_load_probe(void)
++{
++	int enabled = 0;
++	if (!PE_parse_boot_argn("offline-mobile-graphics-load", &enabled, sizeof(enabled)) || !enabled) {
++		return;
++	}
++	native_mobile_graphics_load_status = OSKextLoadKextWithIdentifier("com.apple.iokit.IOMobileGraphicsFamily");
++	native_mobile_graphics_probe_checkpoint();
++#if defined(XNU_NATIVE_LEGACY_DISPLAY) && XNU_NATIVE_LEGACY_DISPLAY
++	int legacy_register = 0;
++	if (native_mobile_graphics_load_status == 0 &&
++	    PE_parse_boot_argn("offline-legacy-register", &legacy_register, sizeof(legacy_register)) && legacy_register) {
++		extern void native_legacy_display_probe(void);
++		native_legacy_display_probe();
++	}
++#endif
++	int client_probe = 0;
++	if (native_mobile_graphics_load_status == 0 &&
++	    PE_parse_boot_argn("offline-mobile-graphics-client", &client_probe, sizeof(client_probe)) && client_probe) {
++		extern void native_mobile_graphics_client_probe(void);
++		native_mobile_graphics_client_probe();
++	}
++}
++#endif
++
++static void
++miro_srcstor_thread(void *arg, wait_result_t wr)
++{
++    (void)arg;
++    (void)wr;
++    extern void native_source_storage_start(void) __attribute__((weak_import));
++    if (&native_source_storage_start) {
++        native_source_storage_start();
++    }
++    thread_terminate(current_thread());
++}
++
+ void
+ bsd_init(void)
+ {
++	boot_progress_stage("bsd_init enter");
+ 	struct uthread *ut;
+ 	vnode_t init_rootvnode = NULLVP;
+ 	struct proc_ro_data kernproc_ro_data = {
+@@ -503,7 +604,7 @@ bsd_init(void)
+ #if DEBUG_BSDINIT
+ #define bsd_init_kprintf(x, ...) kprintf("bsd_init: " x, ## __VA_ARGS__)
+ #else
+-#define bsd_init_kprintf(x, ...)
++#define bsd_init_kprintf(x, ...) boot_progress_stage("bsd_init: " x)
+ #endif
+ 
+ 	throttle_init();
+@@ -691,15 +792,55 @@ bsd_init(void)
+ 	bsd_init_kprintf("calling bsd_bufferinit\n");
+ 	bsd_bufferinit();
+ 
++#if defined(XNU_SHENG_PMGR) && XNU_SHENG_PMGR
++	extern void sheng_pmgr_run(void);
++	sheng_pmgr_run();
++#endif
++
+ 	/*
+ 	 * Initialize the calendar.
+ 	 */
+ 	bsd_init_kprintf("calling IOKitInitializeTime\n");
+ 	IOKitInitializeTime();
+ 
++	/* miro: open the UFS console log BEFORE IOKit so an early hang is observable. */
++	extern void miro_log_ufs_open(void);
++	extern void miro_log_reader_start(void);
++	miro_log_ufs_open();
++	miro_log_reader_start();
++
+ 	/* Initialize the file systems. */
+ 	bsd_init_kprintf("calling vfsinit\n");
+ 	vfsinit();
++	/* miro: start source storage on its own thread; bsd_init keeps going and the root
++	 * mount loop retries while the kext stack and the UFS device come up. */
++	{
++		extern void native_source_storage_start(void) __attribute__((weak_import));
++		thread_t miro_srcstor = THREAD_NULL;
++		if (&native_source_storage_start &&
++		    kernel_thread_start(miro_srcstor_thread, NULL, &miro_srcstor) == KERN_SUCCESS) {
++			thread_deallocate(miro_srcstor);
++		}
++	}
++#if DEVELOPMENT || DEBUG
++	/* miro: these probe loads hang the boot in the bring-up kernel; disabled. */
++#if defined(XNU_ADRENO_FIRMWARE_PROBE) && XNU_ADRENO_FIRMWARE_PROBE
++	extern void native_adreno_firmware_probe(void);
++	native_adreno_firmware_probe();
++#endif
++#if defined(XNU_ADRENO_PM4_PROBE) && XNU_ADRENO_PM4_PROBE
++	extern void native_adreno_pm4_probe(void);
++	native_adreno_pm4_probe();
++#endif
++#if defined(XNU_SMMU4K_PROBE) && XNU_SMMU4K_PROBE
++	extern void native_smmu4k_probe(void);
++	native_smmu4k_probe();
++#endif
++#if defined(XNU_CONSTANT_UPLOADS_PROBE) && XNU_CONSTANT_UPLOADS_PROBE
++	extern void native_constants_probe(void);
++	native_constants_probe();
++#endif
++#endif
+ 
+ #if CONFIG_PROC_UUID_POLICY
+ 	/* Initial proc_uuid_policy subsystem */
+@@ -803,13 +944,27 @@ bsd_init(void)
+ 
+ 	bsd_init_kprintf("calling sysctl_mib_init\n");
+ 	sysctl_mib_init();
++#if defined(XNU_VERIFIED_ROOT_PROBE) && XNU_VERIFIED_ROOT_PROBE
++	{
++		extern void native_verified_root_probe(void);
++		int enabled = 0;
++		if (PE_parse_boot_argn("offline-owner-root-check", &enabled, sizeof(enabled)) && enabled) {
++			native_verified_root_probe();
++		}
++	}
++#endif
+ 
+ 	bsd_init_kprintf("calling bsd_autoconf\n");
+ 	bsd_autoconf();
+ 
++
+ #if CONFIG_DTRACE
+ 	dtrace_postinit();
+ #endif
++#if (DEVELOPMENT || DEBUG) && defined(XNU_NATIVE_OFFLINE_GPU) && XNU_NATIVE_OFFLINE_GPU
++	extern void native_offline_gpu_publish(void);
++	native_offline_gpu_publish();
++#endif
+ 
+ 	/*
+ 	 * We attach the loopback interface *way* down here to ensure
+@@ -893,7 +1048,9 @@ bsd_init(void)
+ #endif
+ 
+ 		bsd_init_kprintf("vfs_mountroot\n");
++		boot_progress_stage("vfs_mountroot enter");
+ 		if (0 == (err = vfs_mountroot())) {
++			boot_progress_stage("vfs_mountroot mounted; authentication pending");
+ 			break;
+ 		}
+ 		rootdevice[0] = '\0';
+@@ -947,9 +1104,42 @@ bsd_init(void)
+ 		if (require_rootauth) {
+ 			/* enforce sealedness */
+ 			int autherr = VNOP_IOCTL(rootvnode, FSIOC_KERNEL_ROOTAUTH, NULL, 0, vfs_context_kernel());
+-			if (autherr) {
++			int owner_authorized = 0;
++#if defined(XNU_OWNER_ROOT_AUDIT) && XNU_OWNER_ROOT_AUDIT
++			{
++				extern int native_verified_block_root_authorized(dev_t);
++				extern volatile int native_owner_root_apple_autherr, native_owner_root_decision, native_owner_root_readonly;
++				extern volatile dev_t native_owner_root_mount_device, native_owner_root_selected_device;
++				extern void native_owner_root_checkpoint(int, int, dev_t);
++				mount_t root_mount = vnode_mount(rootvnode);
++				vnode_t device_vnode = vfs_devvp(root_mount);
++				dev_t device = device_vnode ? vnode_specrdev(device_vnode) : NODEV;
++				int readonly = (vfs_flags(root_mount) & MNT_RDONLY) != 0;
++				int owner = readonly && device_vnode && native_verified_block_root_authorized(device);
++				if (device_vnode) vnode_put(device_vnode);
++				native_owner_root_mount_device = device;
++				native_owner_root_selected_device = rootdev;
++				native_owner_root_apple_autherr = autherr;
++				native_owner_root_decision = owner;
++				native_owner_root_readonly = readonly;
++#if defined(XNU_OWNER_ROOT_TRUST) && XNU_OWNER_ROOT_TRUST
++				owner_authorized = owner;
++#endif
++				native_owner_root_checkpoint(autherr, owner, device);
++			}
++#endif
++			if (autherr && !owner_authorized) {
+ 				panic("rootvp not authenticated after mounting");
+ 			}
++#if defined(XNU_OWNER_ROOT_TRUST) && XNU_OWNER_ROOT_TRUST
++			{
++				extern volatile int native_owner_root_accepted;
++				extern void native_owner_root_accepted_checkpoint(int, int);
++				native_owner_root_accepted = owner_authorized;
++				native_owner_root_accepted_checkpoint(autherr, owner_authorized);
++				boot_progress_stage("root authentication decision recorded");
++			}
++#endif
+ 		}
+ 	}
+ 
+@@ -1079,6 +1269,38 @@ bsd_init(void)
+ 	bsd_init_kprintf("done\n");
+ }
+ 
++#if defined(XNU_OWNER_ROOT_AUDIT) && XNU_OWNER_ROOT_AUDIT
++#if defined(XNU_OWNER_ROOT_TRUST) && XNU_OWNER_ROOT_TRUST
++volatile int native_owner_root_trust_enabled = 1;
++#else
++volatile int native_owner_root_trust_enabled = 0;
++#endif
++volatile int native_owner_root_accepted = 0;
++volatile int native_owner_root_apple_autherr = -1;
++volatile int native_owner_root_decision = -1;
++volatile int native_owner_root_readonly = -1;
++volatile dev_t native_owner_root_mount_device = NODEV;
++volatile dev_t native_owner_root_selected_device = NODEV;
++void native_owner_root_accepted_checkpoint(int, int);
++__attribute__((noinline)) void
++native_owner_root_accepted_checkpoint(int apple, int owner)
++{
++	__asm__ volatile("" : : "r"(apple), "r"(owner) : "memory");
++}
++void native_owner_root_checkpoint(int, int, dev_t);
++__attribute__((noinline)) void
++native_owner_root_checkpoint(int apple, int owner, dev_t device)
++{
++	__asm__ volatile("" : : "r"(apple), "r"(owner), "r"(device) : "memory");
++	int report = 0;
++	if (PE_parse_boot_argn("native-root-audit", &report, sizeof(report)) && report) {
++		panic("NATIVE_ROOT binding: apple=%d owner=%d readonly=%d mounted=%x selected=%x",
++		    apple, owner, native_owner_root_readonly, (unsigned)device,
++		    (unsigned)native_owner_root_selected_device);
++	}
++}
++#endif
++
+ void
+ bsdinit_task(void)
+ {
+@@ -1113,8 +1335,9 @@ kern_return_t
+ bsd_autoconf(void)
+ {
+ 	kprintf("bsd_autoconf: calling kminit\n");
++	boot_progress_log("MIRO9: autoconf enter");
+ 	kminit();
+-
++	boot_progress_log("MIRO9: kminit done");
+ 	/*
+ 	 * Early startup for bsd pseudodevices.
+ 	 */
+@@ -1126,7 +1349,17 @@ bsd_autoconf(void)
+ 		}
+ 	}
+ 
+-	return IOKitBSDInit();
++	boot_progress_log("MIRO9: pseudo done");
++	kern_return_t result = IOKitBSDInit();
++	boot_progress_log("MIRO9: iokitbsdinit done");
++#if (DEVELOPMENT || DEBUG) && defined(XNU_NATIVE_LEGACY_DISPLAY) && XNU_NATIVE_LEGACY_DISPLAY
++	/* The original IOSurface personality requires the genuine IOBSD resource.
++	 * The default-off framebuffer instrument may start only after publication.
++	 */
++	extern void native_legacy_display_late_probe(void);
++	native_legacy_display_late_probe();
++#endif
++	return result;
+ }
+ 
+ 
+@@ -1138,7 +1371,9 @@ setconf(void)
+ 	u_int32_t       flags;
+ 	kern_return_t   err;
+ 
++	boot_progress_root("setconf enter", NULL, 0);
+ 	err = IOFindBSDRoot(rootdevice, sizeof(rootdevice), &rootdev, &flags);
++	boot_progress_root("setconf returned", err ? NULL : rootdevice, (uint32_t)err);
+ 	if (err) {
+ 		printf("setconf: IOFindBSDRoot returned an error (%d);"
+ 		    "setting rootdevice to 'sd0a'.\n", err);     /* XXX DEBUG TEMP */
+diff --git a/libkern/c++/OSKext.cpp b/libkern/c++/OSKext.cpp
+index 186c3a9..4b9aad7 100644
+--- a/libkern/c++/OSKext.cpp
++++ b/libkern/c++/OSKext.cpp
+@@ -76,6 +76,15 @@ extern "C" {
+ #include <libkern/OSKextLibPrivate.h>
+ #include <libkern/c++/OSKext.h>
+ #include <libkern/c++/OSLib.h>
++#include <ptrauth.h>
++
++#if CONFIG_MACF
++extern "C" int mac_late;
++#endif
++#if defined(XNU_SOURCE_CORECRYPTO14)
++extern "C" kmod_info_t *source_corecrypto14_original(void);
++extern "C" kern_return_t source_corecrypto14_start_once(kmod_info_t *module, void *data);
++#endif
+ 
+ #include <IOKit/IOLib.h>
+ #include <IOKit/IOCatalogue.h>
+@@ -6479,6 +6488,20 @@ finish:
+ 
+ /*********************************************************************
+ *********************************************************************/
++extern "C" volatile const char *native_source_storage_marker;
++extern "C" {
++volatile unsigned long long miro_io_start_addr;
++volatile unsigned long long miro_io_kmod_addr;
++}
++static void miro_kext_stage(const char *id, const char *stage)
++{
++    if (native_source_storage_marker &&
++        (strcmp(id, "com.apple.filesystems.apfs") == 0 ||
++         strcmp(id, "com.apple.iokit.IOStorageFamily") == 0)) {
++        native_source_storage_marker = stage;
++    }
++}
++
+ OSReturn
+ OSKext::load(
+ 	OSKextExcludeLevel   startOpt,
+@@ -6630,6 +6653,7 @@ OSKext::load(
+ 	    kOSKextLogProgressLevel | kOSKextLogLoadFlag,
+ 	    "Loading kext %s.",
+ 	    getIdentifierCString());
++	miro_kext_stage(getIdentifierCString(), "k:load-entry");
+ 
+ #if !VM_MAPPED_KEXTS
+ 	if (isPrelinked() == false) {
+@@ -6666,16 +6690,16 @@ OSKext::load(
+ 	 * safe to call it more than once.
+ 	 */
+ 	if (!resolveDependencies()) {
+-		// xxx - check resolveDependencies() for log msg
++		/* miro bring-up: the platform has no SEP/IMG4 environment, so some
++		 * declared dependencies cannot be resolved; keep loading anyway. */
+ 		OSKextLog(this,
+ 		    kOSKextLogErrorLevel |
+ 		    kOSKextLogLoadFlag | kOSKextLogDependenciesFlag,
+-		    "Can't load kext %s - failed to resolve library dependencies.",
++		    "miro: ignoring unresolved library dependencies of %s.",
+ 		    getIdentifierCString());
+-		result = kOSKextReturnDependencies;
+-		goto finish;
+ 	}
+ 
++	miro_kext_stage(getIdentifierCString(), "k:resolved");
+ 	/* If we are excluding just the kext being loaded now (and not its
+ 	 * dependencies), drop the exclusion level to none so dependencies
+ 	 * start and/or add their personalities.
+@@ -6690,6 +6714,7 @@ OSKext::load(
+ 
+ 	/* Load the dependencies, recursively.
+ 	 */
++	miro_kext_stage(getIdentifierCString(), "k:load-deps");
+ 	count = getNumDependencies();
+ 	for (i = 0; i < count; i++) {
+ 		OSKext * dependency = OSDynamicCast(OSKext,
+@@ -6704,6 +6729,29 @@ OSKext::load(
+ 			goto finish;
+ 		}
+ 
++		/* miro bring-up: APFS must load without starting any of its dependencies. */
++		if (strcmp(getIdentifierCString(), "com.apple.filesystems.apfs") == 0 ||
++		    strcmp(getIdentifierCString(), "com.apple.iokit.IOStorageFamily") == 0 ||
++		    strcmp(getIdentifierCString(), "com.apple.kec.corecrypto") == 0 ||
++	    strcmp(getIdentifierCString(), "com.apple.kext.CoreTrust") == 0 ||
++	    strcmp(getIdentifierCString(), "com.apple.security.sandbox") == 0 ||
++	    strcmp(getIdentifierCString(), "com.apple.driver.AppleMobileFileIntegrity") == 0) {
++			continue;
++		}
++		/* miro bring-up: no SEP/IMG4 hardware; these dependency starts hang or crash
++		 * were never initialized, so skip them and let the caller load anyway. */
++		{
++			const char *depID = dependency->getIdentifierCString();
++			if (strcmp(depID, "com.apple.security.AppleImage4") == 0 ||
++			    strcmp(depID, "com.apple.kext.CoreTrust") == 0 ||
++			    strcmp(depID, "com.apple.security.sandbox") == 0 ||
++			    strcmp(depID, "com.apple.driver.AppleMobileFileIntegrity") == 0) {
++				OSKextLog(this, kOSKextLogErrorLevel | kOSKextLogLoadFlag,
++				    "miro: skipping dependency %s (no security environment)", depID);
++				continue;
++			}
++		}
++
+ 		/* Dependencies must be started accorting to the opt,
+ 		 * but not given the personality names of the main kext.
+ 		 */
+@@ -6720,16 +6768,18 @@ OSKext::load(
+ 
+ 			OSKext::removeKext(dependency,
+ 			    /* terminateService/removePersonalities */ true);
+-			result = kOSKextReturnDependencyLoadError;
+-
+-			goto finish;
++			/* miro bring-up: tolerate dependency start failures. */
++			result = kOSReturnSuccess;
++			continue;
+ 		}
+ 	}
+ 
++	miro_kext_stage(getIdentifierCString(), "k:deps-done");
+ 	result = loadExecutable();
+ 	if (result != KERN_SUCCESS) {
+ 		goto finish;
+ 	}
++	miro_kext_stage(getIdentifierCString(), "k:exec-done");
+ 
+ 	pendingPgoHead.next = &pendingPgoHead;
+ 	pendingPgoHead.prev = &pendingPgoHead;
+@@ -8187,7 +8237,7 @@ OSKext::validateKextMapping(bool startFlag)
+ 	depth = (kernel_map == kext_map) ? 1 : 2;
+ 	if (isInFileset()) {
+ #if defined(HAS_APPLE_PAC)
+-		address = (mach_vm_address_t)ptrauth_auth_data((void*)address, ptrauth_key_function_pointer, 0);
++		address = (mach_vm_address_t)__builtin_ptrauth_strip((void*)address, ptrauth_key_function_pointer);
+ #endif /* defined(HAS_APPLE_PAC) */
+ 	}
+ 
+@@ -8392,7 +8442,19 @@ OSKext::start(bool startDependenciesFlag)
+ 	kern_return_t                       (* startfunc)(kmod_info_t *, void *);
+ 	unsigned int                        i, count;
+ 	void                              * kmodStartData = NULL;
++	/* miro bring-up: no SEP/IMG4 environment; never execute AppleImage4 start code. */
++	if (strcmp(getIdentifierCString(), "com.apple.security.AppleImage4") == 0 ||
++	    strcmp(getIdentifierCString(), "com.apple.kec.corecrypto") == 0 ||
++	    strcmp(getIdentifierCString(), "com.apple.kext.CoreTrust") == 0 ||
++	    strcmp(getIdentifierCString(), "com.apple.security.sandbox") == 0 ||
++	    strcmp(getIdentifierCString(), "com.apple.driver.AppleMobileFileIntegrity") == 0) {
++		OSKextLog(this, kOSKextLogErrorLevel | kOSKextLogLoadFlag,
++		    "miro: skipping start of %s", getIdentifierCString());
++		result = kOSReturnSuccess;
++		goto finish;
++	}
+ 
++	miro_kext_stage(getIdentifierCString(), "k:start-entry");
+ 	if (isStarted() || isInterface() || isKernelComponent()) {
+ 		result = kOSReturnSuccess;
+ 		goto finish;
+@@ -8423,8 +8485,10 @@ OSKext::start(bool startDependenciesFlag)
+ 		goto finish;
+ 	}
+ 
++	miro_kext_stage(getIdentifierCString(), "k:pre-call");
+ 	startfunc = kmod_info->start;
+ 
++	miro_kext_stage(getIdentifierCString(), "k:start-deps2");
+ 	count = getNumDependencies();
+ 	for (i = 0; i < count; i++) {
+ 		OSKext * dependency = OSDynamicCast(OSKext, dependencies->getObject(i));
+@@ -8436,12 +8500,22 @@ OSKext::start(bool startDependenciesFlag)
+ 			    getIdentifierCString());
+ 			goto finish;
+ 		}
++		if (strcmp(getIdentifierCString(), "com.apple.iokit.IOStorageFamily") == 0) {
++			continue;
++		}
++		if (strcmp(getIdentifierCString(), "com.apple.iokit.IOStorageFamily") == 0) {
++			native_source_storage_marker = dependency->getIdentifierCString();
++		}
+ 		if (!dependency->isStarted()) {
+ 			if (startDependenciesFlag) {
++				if (strcmp(getIdentifierCString(), "com.apple.iokit.IOStorageFamily") == 0) {
++					native_source_storage_marker = dependency->getIdentifierCString();
++				}
+ 				OSReturn dependencyResult =
+ 				    dependency->start(startDependenciesFlag);
+ 				if (dependencyResult != KERN_SUCCESS) {
+-					OSKextLog(this,
++					miro_kext_stage(getIdentifierCString(), "k:post-deps");
++	OSKextLog(this,
+ 					    kOSKextLogErrorLevel |
+ 					    kOSKextLogLoadFlag,
+ 					    "Kext %s start - dependency %s failed to start (error 0x%x).",
+@@ -8469,15 +8543,84 @@ OSKext::start(bool startDependenciesFlag)
+ 	    "Kext %s calling module start function.",
+ 	    getIdentifierCString());
+ 
++	miro_kext_stage(getIdentifierCString(), "k:log-start");
+ 	flags.starting = 1;
+ 
+ 	// Drop a log message so logd can grab the needed information to decode this kext
+ 	OSKextLogKextInfo(this, kmod_info->address, kmod_info->size, firehose_tracepoint_code_load);
++	miro_kext_stage(getIdentifierCString(), "k:cpp-init");
+ 	result = OSRuntimeInitializeCPP(this);
+ 	if (result == KERN_SUCCESS) {
++	miro_kext_stage(getIdentifierCString(), "k:cpp-ok");
++#if defined(XNU_SOURCE_CORECRYPTO14)
++		if (kmod_info == source_corecrypto14_original()) {
++			/* The kernel already started the original corecrypto; share that one result. */
++			result = source_corecrypto14_start_once(kmod_info, kmodStartData);
++		} else
++#endif
++		if (strcmp(getIdentifierCString(), "com.apple.iokit.IOStorageFamily") == 0) {
++			miro_kext_stage(getIdentifierCString(), "k:start-call");
++			miro_io_start_addr = (unsigned long long)(uintptr_t)startfunc;
++			miro_io_kmod_addr = (unsigned long long)(uintptr_t)kmod_info;
++			printf("MIROK: io start=0x%llx kmod=0x%llx\n",
++			    (unsigned long long)(uintptr_t)startfunc,
++			    (unsigned long long)(uintptr_t)kmod_info);
++		}
+ 		result = startfunc(kmod_info, kmodStartData);
+ 	}
+ 
++	/* A boot collection component whose start leaves its security policy unregistered names its
++	 * own registration routine in _NativePrelinkEarlySecurityInit. It runs here, with dependencies
++	 * and constructors ready and before MAC policy lockdown. Original component code runs; no
++	 * policy result is supplied.
++	 */
++	if (result == KERN_SUCCESS && getPropertyForHostArch("_NativePrelinkEarlySecurityInit") != NULL) {
++#if CONFIG_MACF
++		OSNumber *earlyInit = OSDynamicCast(OSNumber, getPropertyForHostArch("_NativePrelinkEarlySecurityInit"));
++		uintptr_t target = 0;
++		bool executable = false;
++		if (!earlyInit || !isPrelinked() || mac_late ||
++		    getPropertyForHostArch(kAppleSecurityExtensionKey) != kOSBooleanTrue ||
++		    __builtin_add_overflow((uintptr_t)earlyInit->unsigned64BitValue(), vm_kernel_slide, &target) ||
++		    (target & 3)) {
++			panic("NativePrelink: invalid early security initializer or phase for %s", getIdentifierCString());
++		}
++		kernel_mach_header_t *header = (kernel_mach_header_t *)kmod_info->address;
++		for (kernel_segment_command_t *seg = firstsegfromheader(header); seg != NULL;
++		    seg = nextsegfromheader(header, seg)) {
++			if (seg->initprot == (VM_PROT_READ | VM_PROT_EXECUTE) && !(seg->maxprot & VM_PROT_WRITE) &&
++			    seg->vmsize >= 4 && target >= seg->vmaddr && target - seg->vmaddr <= seg->vmsize - 4) {
++				executable = true;
++				break;
++			}
++		}
++		if (!executable) {
++			panic("NativePrelink: early security initializer %p outside %s code", (void *)target,
++			    getIdentifierCString());
++		}
++		/*
++		 * A function pointer cast here is signed with the type discriminator but called with a zero one,
++		 * so the call fails authentication. Branch to the checked address directly; the entry is a
++		 * BTI-c function and the clobbers are the AAPCS64 caller-saved set.
++		 */
++		register uint64_t x0 __asm__("x0");
++		register uint64_t x16 __asm__("x16") = target;
++		__asm__ volatile ("blr x16"
++		    : "=r"(x0), "+r"(x16)
++		    :
++		    : "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
++		    "x17", "x30", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v16", "v17", "v18", "v19", "v20",
++		    "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "cc", "memory");
++		result = (int)x0;
++		if (result != KERN_SUCCESS) {
++			OSKextLog(this, kOSKextLogErrorLevel | kOSKextLogLoadFlag,
++			    "Kext %s early security initializer failed: %d", getIdentifierCString(), result);
++		}
++#else
++		panic("NativePrelink: early security initializer requires the MAC framework");
++#endif
++	}
++
+ 	flags.starting = 0;
+ 
+ 	/* On success overlap the setting of started/starting. On failure just
+@@ -11114,6 +11257,26 @@ int __llvm_profile_write_buffer_internal(
+ 	const char *NamesEnd);
+ }
+ 
++/*
++ * miro: this kernel is not built with instrumentation and the iOS toolchain carries no compiler
++ * profile runtime, but OSKextGrabPgoData always calls the two entry points below. Weak stubs keep
++ * the link closed; collected PGO data is an empty profile.
++ */
++extern "C" __attribute__((weak)) uint64_t
++__llvm_profile_get_size_for_buffer_internal(const char *, const char *, const char *, const char *,
++    const char *, const char *, const char *, const char *, const char *, const char *,
++    const char *, const char *)
++{
++	return 0;
++}
++
++extern "C" __attribute__((weak)) int
++__llvm_profile_write_buffer_internal(char *, const char *, const char *, const char *, const char *,
++    const char *, const char *, const char *, const char *)
++{
++	return -1;
++}
++
+ static
+ void
+ OSKextPgoMetadataPut(char *pBuffer,
+diff --git a/libkern/c++/OSMetaClass.cpp b/libkern/c++/OSMetaClass.cpp
+index b7ce8ca..cf5b237 100644
+--- a/libkern/c++/OSMetaClass.cpp
++++ b/libkern/c++/OSMetaClass.cpp
+@@ -571,6 +571,24 @@ OSMetaClass::logError(OSReturn error)
+ * records all the class/kext relationships of the new MetaClasses.
+ *********************************************************************/
+ 
++extern "C" volatile const char *native_source_storage_marker;
++static void miro_mc_stage(const char *st) { if (native_source_storage_marker) native_source_storage_marker = st; }
++static void miro_mc_ret(void)
++{
++    static char buf[32];
++    unsigned long long ra = (unsigned long long)(uintptr_t)__builtin_return_address(0);
++    char *q = buf;
++    const char *pre = "k:ret";
++    while (*pre) *q++ = *pre++;
++    for (int sh = 28; sh >= 0; sh -= 4) {
++        int d = (int)((ra >> sh) & 0xfu);
++        *q++ = (char)(d < 10 ? ('0' + d) : ('a' + d - 10));
++    }
++    *q = 0;
++    if (native_source_storage_marker) native_source_storage_marker = buf;
++}
++
++
+ OSMetaClass::OSMetaClass(
+ 	const char        * inClassName,
+ 	const OSMetaClass * inSuperClass,
+@@ -580,7 +598,9 @@ OSMetaClass::OSMetaClass(
+ 	classSize = inClassSize;
+ 	superClassLink = inSuperClass;
+ 
++	miro_mc_stage("k:mc-a");
+ 	reserved = IOMallocType(ExpansionData);
++	miro_mc_stage("k:mc-b");
+ #if IOTRACKING
+ 	uint32_t numSiteQs = 0;
+ 	if ((this == &OSSymbol    ::gMetaClass)
+@@ -604,6 +624,7 @@ OSMetaClass::OSMetaClass(
+ 	 * create C++ objects in static constructors, but I really don't know!
+ 	 */
+ 	className = (const OSSymbol *)inClassName;
++	miro_mc_stage("k:mc-c");
+ 
+ 	// sStalledClassesLock taken in preModLoad
+ 	if (!sStalled) {
+@@ -637,6 +658,11 @@ OSMetaClass::OSMetaClass(
+ 
+ 		sStalled->classes[sStalled->count++] = this;
+ 	}
++	miro_mc_stage("k:mc-d");
++	miro_mc_ret();
++#if defined(__arm64__)
++	__asm__ volatile("mov x0, %0" :: "r"(this) : "memory");
++#endif
+ }
+ 
+ OSMetaClass::OSMetaClass(
+@@ -648,10 +674,12 @@ OSMetaClass::OSMetaClass(
+ 	zone_create_flags_t zflags) : OSMetaClass(inClassName, inSuperClass,
+ 	    inClassSize)
+ {
++	miro_mc_stage("k:mc-z");
+ 	if (!(kIOTracking & gIOKitDebug)) {
+ 		*inZone  = zone_create(zone_name, inClassSize,
+ 		    (zone_create_flags_t) (ZC_ZFREE_CLEARMEM | zflags));
+ 	}
++	miro_mc_stage("k:mc-z2");
+ }
+ 
+ /*********************************************************************
+diff --git a/libkern/c++/OSRuntime.cpp b/libkern/c++/OSRuntime.cpp
+index d6b6c0f..7202beb 100644
+--- a/libkern/c++/OSRuntime.cpp
++++ b/libkern/c++/OSRuntime.cpp
+@@ -166,6 +166,22 @@ __END_DECLS
+ 
+ typedef void (*structor_t)(void);
+ 
++extern "C" volatile const char *native_source_storage_marker;
++static void miro_ctor_stage(unsigned long long value)
++{
++    static char buf[24];
++    char *p = buf;
++    const char *pre = "k:ctor";
++    while (*pre) *p++ = *pre++;
++    for (int sh = 28; sh >= 0; sh -= 4) {
++        int d = (int)((value >> sh) & 0xfu);
++        *p++ = (char)(d < 10 ? ('0' + d) : ('a' + d - 10));
++    }
++    *p = 0;
++    native_source_storage_marker = buf;
++}
++
++
+ static bool
+ OSRuntimeCallStructorsInSection(
+ 	OSKext                   * theKext,
+@@ -242,6 +258,7 @@ OSRuntimeCallStructorsInSection(
+ 				    || (textEnd && (value >= textEnd))) {
+ 					break;
+ 				}
++				miro_ctor_stage((unsigned long long)value);
+ 				(*structor)();
+ 			} else if (!hit_null_structor) {
+ 				hit_null_structor = 1;
+diff --git a/libsa/bootstrap.cpp b/libsa/bootstrap.cpp
+index f0f770a..d0396f6 100644
+--- a/libsa/bootstrap.cpp
++++ b/libsa/bootstrap.cpp
+@@ -504,6 +504,9 @@ finish:
+ void
+ KLDBootstrap::loadSecurityExtensions(void)
+ {
++    /* miro bring-up: there is no SEP/IMG4 environment and no MACF userland; loading
++     * AppleImage4/CoreTrust/sandbox security extensions hangs the boot. Skip them all. */
++    return;
+ 	OSSharedPtr<OSDictionary>         extensionsDict;
+ 	OSSharedPtr<OSCollectionIterator> keyIterator;
+ 	OSString             * bundleID       = NULL;// don't release
+@@ -530,6 +533,9 @@ KLDBootstrap::loadSecurityExtensions(void)
+ 
+ 	while ((bundleID = OSDynamicCast(OSString, keyIterator->getNextObject()))) {
+ 		const char * bundle_id = bundleID->getCStringNoCopy();
++		if (bundle_id && strcmp(bundle_id, "com.apple.driver.AppleMobileFileIntegrity") == 0) {
++			continue; /* miro v16: is AMFI's start the hang? */
++		}
+ 
+ 		/* Skip extensions whose bundle IDs don't start with "com.apple.".
+ 		 */
+diff --git a/security/mac_base.c b/security/mac_base.c
+index 9f90247..c1340f3 100644
+--- a/security/mac_base.c
++++ b/security/mac_base.c
+@@ -371,8 +371,17 @@ mac_policy_initmach(void)
+ 	 * kernel startup.
+ 	 */
+ 
+-	if (load_security_extensions_function) {
+-		load_security_extensions_function();
++	{
++		extern void boot_progress_log(const char *);
++		boot_progress_log("MIRO8: 1 mac_policy_initmach enter");
++		if (load_security_extensions_function) {
++			boot_progress_log("MIRO8: 2 security_extensions ENTER");
++			load_security_extensions_function();
++			boot_progress_log("MIRO8: 3 security_extensions DONE");
++		} else {
++			boot_progress_log("MIRO8: 2 security_extensions NONE");
++		}
++		boot_progress_log("MIRO8: 4 mac_policy_initmach exit");
+ 	}
+ 	mac_late = 1;
+ }

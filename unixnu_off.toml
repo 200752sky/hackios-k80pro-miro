@@ -1,0 +1,11 @@
+version = 1
+[boot]
+timeout = 1
+default = "off"
+[kits]
+autoload = false
+[[entry]]
+id = "off"
+title = "Power off"
+type = "action"
+action = "shutdown"

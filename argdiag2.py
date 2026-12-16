@@ -1,0 +1,11 @@
+from pathlib import Path
+p = Path('/home/g12233/miroboard-main/drivers/BootProgress/BootProgress.c')
+s = p.read_text()
+s = s.replace('        extern int PE_parse_boot_argn(const char *, void *, int) __attribute__((weak_import));' + chr(10), '')
+s = s.replace('        extern boot_args *PE_boot_args(void) __attribute__((weak_import));' + chr(10), '')
+s = s.replace('int rs = &PE_parse_boot_argn ? PE_parse_boot_argn(', 'int rs = PE_parse_boot_argn(')
+s = s.replace('int ru = &PE_parse_boot_argn ? PE_parse_boot_argn(', 'int ru = PE_parse_boot_argn(')
+s = s.replace('int rdbg = &PE_parse_boot_argn ? PE_parse_boot_argn(', 'int rdbg = PE_parse_boot_argn(')
+s = s.replace('if (&PE_boot_args) {', 'if (1) {')
+p.write_text(s)
+print('simplified PE declarations')

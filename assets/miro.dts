@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+//
+// REDMI K80 Pro (miro) hardware description for the common ADT generator.
+// The shared sm8750.dtsi owns CPU topology, the GIC (already exported to the
+// ADT as "intc"), PSCI, the timer rate (19.2 MHz) and the controller
+// registers. This board only adds its identity, the DRAM run XNU is told
+// about, the GOP splash reservation and the enabled CPUs / UFS node.
+/dts-v1/;
+
+/include/ "sm8750.dtsi"
+
+/ {
+    model = "REDMI K80 Pro";
+    compatible = "xiaomi,miro", "qcom,sm8750";
+
+    // XNU's ADT carries one contiguous dram-base/dram-size pair; 2 GiB from
+    // 0x80000000 is the conservative first-boot value and must match
+    // payload.dram_size in board.toml.
+    memory@80000000 {
+        device_type = "memory";
+        reg = <0x0 0x80000000 0x0 0x80000000>;
+    };
+
+    reserved-memory {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        // Handed over live by the firmware GOP: 1200x2670 at 0xfc800000.
+        splash_region: framebuffer@fc800000 {
+            reg = <0x0 0xfc800000 0x0 0x2b00000>;
+            no-map;
+        };
+
+        // Firmware-owned regions the A830 driver reads or hands to TZ (runtime DT reserved-memory).
+        // Addresses verified against this board's own /sys/firmware/fdt.
+        aop_cmd_db_mem: cmd-db@81c60000 {
+            compatible = "qcom,cmd-db";
+            reg = <0x0 0x81c60000 0x0 0x20000>;
+            no-map;
+        };
+        smem_mem: smem@81d00000 {
+            compatible = "qcom,smem";
+            reg = <0x0 0x81d00000 0x0 0x200000>;
+            no-map;
+        };
+        gpu_microcode_mem: gpu-microcode@9b09a000 {
+            reg = <0x0 0x9b09a000 0x0 0x2000>;
+            no-map;
+        };
+    };
+
+
+    // 120 Hz panel timing: the phone's own 120 Hz mode (DTS mdss timing@0: 1440x3200@120).
+    // The legacy GOP display path in this port takes its refresh from sheng-vsync=120 instead
+    // of the MDSS DSI driver; this node keeps the mode's numbers next to the board description.
+    panel-120hz {
+        panelHz = <120>;
+        timing@120hz {
+            panel-width = <1440>;
+            panel-height = <3200>;
+            panel-framerate = <120>;
+            h-front-porch = <20>;
+            h-back-porch = <20>;
+            h-pulse-width = <4>;
+            v-front-porch = <20>;
+            v-back-porch = <18>;
+            v-pulse-width = <2>;
+        };
+    };
+};
+
+&cpu0 { status = "okay"; };
+&cpu1 { status = "okay"; };
+&cpu2 { status = "okay"; };
+&cpu3 { status = "okay"; };
+&cpu4 { status = "okay"; };
+&cpu5 { status = "okay"; };
+&cpu6 { status = "okay"; };
+&cpu7 { status = "okay"; };
+
+// The SM8750 UFS controller the storage transport adopts.
+&ufs {
+    status = "okay";
+};
+
+// The A830 resources, enabled as inputs of scripts/prepare-miro-gpu-inputs.py
+// (package/MiroGpuInputs.h): windows, interrupts, stream IDs (iommus), the SMMU
+// interrupts, the speed-bin fuse cell and the LLCC windows come from here and soc:dts;
+// the power-level bins, bus and GMU tables (runtime-DT-only policy) from the pinned
+// runtime DTB, which must agree with every value both carry.
+&gpu {
+    qcom,chipid = <0x44050001>;
+    qcom,gpu-model = "Adreno830v2";
+    memory-region = <&gpu_microcode_mem>;
+    status = "okay";
+};
+&gmu { status = "okay"; };
+&gpucc { status = "okay"; };
+&gpu_smmu { status = "okay"; };
+// qfprom/llcc are enabled only for prepare-miro-gpu-inputs.py, which compiles against the newer SoC
+// dtsi that carries those labels; the engine's dtc runs against the pinned SoC feed and would fail.

@@ -1,0 +1,53 @@
+# 镜像 / 固件 / 二进制产物
+*.img
+*.ima
+*.bin
+*.efi
+*.fd
+*.elf
+*.macho
+*.xnup
+*.apfs
+*.dmg
+*.ipa
+*.apk
+*.lzma
+*.gz
+*.zip
+*.7z
+*.o
+*.obj
+*.dll
+*.so
+*.dylib
+*.exe
+*.sys
+*.bak-nocfg
+*.dtb
+*.dtbo
+
+# 日志、反汇编、转储
+*.log
+*.dis
+*.out
+*.pem
+*.key
+*.p12
+*.jks
+
+# 仅本机 / 体积过大的过程目录
+/work/
+/autolog/
+/vr/
+/vidframes/
+/vidframes2/
+/vidframes3/
+/vidframes4/
+/boot26_esp/
+/boot26_fd_modules/
+/ios26-23G90/keys/
+/ios26-23G90/policy-*/
+/.tools/
+
+# 文本转储
+*.txt

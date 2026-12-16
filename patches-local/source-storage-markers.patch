@@ -1,0 +1,93 @@
+diff --git a/package/SourceStorage.cpp b/package/SourceStorage.cpp
+index d4bae47..748139c 100644
+--- a/package/SourceStorage.cpp
++++ b/package/SourceStorage.cpp
+@@ -21,6 +21,7 @@ extern "C" void source_storage_ram_init(void) __asm__("__GLOBAL__sub_I_NativeRam
+ extern "C" IOService *native_ufs_source_create(void);
+ extern "C" bool native_source_root_policies_load(void);
+ // NativeUfs records how far root start got and the last soft-failure reason.
++extern "C" void boot_progress_iotest(const char *);
+ extern "C" volatile uint32_t native_ufs_root_step;
+ extern "C" const char *volatile native_ufs_root_failure;
+ 
+@@ -56,15 +57,36 @@ static void start_data_disk(IOService *provider)
+     printf("SourceStorage: Data disk started\n");
+ }
+ 
++extern "C" volatile const char *native_source_storage_marker;
++volatile const char *native_source_storage_marker;
++extern "C" volatile uint32_t native_source_storage_enter;
++extern "C" volatile uint32_t native_source_storage_step;
++volatile uint32_t native_source_storage_enter;
++volatile uint32_t native_source_storage_step;
++
+ extern "C" void native_source_storage_start(void)
+ {
++    native_source_storage_enter = 1;
++    native_source_storage_marker = "entry";
+     unsigned enabled = 0;
+     if (!PE_parse_boot_argn("native-source-storage", &enabled, sizeof(enabled)) || enabled != 1 || attempted)
+         return;
+     attempted = true;
+-    OSReturn status = OSKextLoadKextWithIdentifier("com.apple.iokit.IOStorageFamily");
++    native_source_storage_marker = "gate";
++    boot_progress_iotest("SRCSTOR 1 gate");
++    native_source_storage_step = 1;
++    boot_progress_iotest("SRCSTOR 2 kext");
++    native_source_storage_marker = "apfs-load";
++    OSReturn status = OSKextLoadKextWithIdentifier("com.apple.filesystems.apfs");
++    if (status != kOSReturnSuccess)
++        panic("SourceStorage: APFS preload failed %x", status);
++    native_source_storage_marker = "kext-load";
++    status = OSKextLoadKextWithIdentifier("com.apple.iokit.IOStorageFamily");
+     if (status != kOSReturnSuccess)
+         panic("SourceStorage: IOStorageFamily load failed %x", status);
++    native_source_storage_step = 2;
++    boot_progress_iotest("SRCSTOR 3 kext ok");
++    native_source_storage_marker = "kext-ok";
+     const OSSymbol *name = OSSymbol::withCString("IOBlockStorageDevice");
+     storageParent = name ? OSMetaClass::getMetaClassWithName(name) : nullptr;
+     if (name) name->release();
+@@ -72,10 +94,16 @@ extern "C" void native_source_storage_start(void)
+         panic("SourceStorage: original base layout %u differs from source %lu",
+               storageParent ? storageParent->getClassSize() : 0, sizeof(IOBlockStorageDevice));
+ 
++    native_source_storage_step = 3;
++    boot_progress_iotest("SRCSTOR 4 base ok");
++    native_source_storage_marker = "base-ok";
+     // Authenticate policies before registering hardware-facing classes. The firmware hands
+     // off the envelope; the trusted anchor is compiled in.
+     if (!native_source_root_policies_load())
+         panic("SourceStorage: root policy handoff or authentication failed");
++    native_source_storage_step = 4;
++    boot_progress_iotest("SRCSTOR 5 policy ok");
++    native_source_storage_marker = "policy-ok";
+     status = OSKextLoadKextWithIdentifier("com.apple.filesystems.apfs");
+     if (status != kOSReturnSuccess)
+         panic("SourceStorage: APFS load failed %x", status);
+@@ -88,9 +116,15 @@ extern "C" void native_source_storage_start(void)
+     if (status != kOSReturnSuccess)
+         panic("SourceStorage: class registration failed %x", status);
+ 
++    native_source_storage_step = 5;
++    boot_progress_iotest("SRCSTOR 6 apfs ok");
++    native_source_storage_marker = "apfs-ok";
+     OSDictionary *matching = IOService::serviceMatching("IOPlatformExpertDevice");
+     IOService *provider = matching ? IOService::waitForMatchingService(matching, 5000000000ULL) : nullptr;
+     if (!provider) panic("SourceStorage: platform root unavailable");
++    native_source_storage_step = 6;
++    boot_progress_iotest("SRCSTOR 7 pe ok");
++    native_source_storage_marker = "pe-ok";
+     storageDriver = native_ufs_source_create();
+     if (!storageDriver) panic("SourceStorage: cannot allocate UFS service");
+     const char *step = !storageDriver->init() ? "init" : !storageDriver->attach(provider) ? "attach" :
+@@ -98,6 +132,9 @@ extern "C" void native_source_storage_start(void)
+     if (step)
+         panic("SourceStorage: UFS %s failed (root step %u: %s)", step, native_ufs_root_step,
+               native_ufs_root_failure ? native_ufs_root_failure : "no reason recorded");
++    native_source_storage_step = 7;
++    boot_progress_iotest("SRCSTOR 8 ufs started");
++    native_source_storage_marker = "ufs-started";
+     printf("SourceStorage: UFS started through public IOStorageFamily interface\n");
+     start_data_disk(provider);
+ }

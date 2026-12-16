@@ -1,0 +1,71 @@
+{
+ "os": {
+  "size": 9772728320,
+  "sha256": "48740c30cf844852f724190c46f5b85315595cf7971b273d5193906422bb6d62",
+  "uuids": {
+   "f88186a7-e6b9-4c11-a0c9-ce7e47f455fb": [
+    {
+     "uuid": "f88186a7-e6b9-4c11-a0c9-ce7e47f455fb",
+     "off": 240,
+     "block": 268435456
+    },
+    {
+     "uuid": "f88186a7-e6b9-4c11-a0c9-ce7e47f455fb",
+     "off": 240,
+     "block": 268447744
+    },
+    {
+     "uuid": "f88186a7-e6b9-4c11-a0c9-ce7e47f455fb",
+     "off": 240,
+     "block": 413073408
+    }
+   ]
+  }
+ },
+ "systemos": {
+  "size": 5261754368,
+  "sha256": "2e54ea5d13e99de064b3167e20173eac2403bcbb1edcda8d4cdaf12f5c52a4f2",
+  "uuids": {
+   "4fea6e65-461c-4592-814c-142e4467acef": [
+    {
+     "uuid": "4fea6e65-461c-4592-814c-142e4467acef",
+     "off": 240,
+     "block": 254566400
+    },
+    {
+     "uuid": "4fea6e65-461c-4592-814c-142e4467acef",
+     "off": 240,
+     "block": 254578688
+    },
+    {
+     "uuid": "4fea6e65-461c-4592-814c-142e4467acef",
+     "off": 240,
+     "block": 268591104
+    }
+   ]
+  }
+ },
+ "appos": {
+  "size": 14680064,
+  "sha256": "a2feda1141c5ee58eb0fd75660b95a3ba69b52c95f2ecf2eaa2dc4a14bf7ec2b",
+  "uuids": {
+   "f2c65b37-30c1-45e3-90c2-c2d898af8f36": [
+    {
+     "uuid": "f2c65b37-30c1-45e3-90c2-c2d898af8f36",
+     "off": 240,
+     "block": 16384
+    },
+    {
+     "uuid": "f2c65b37-30c1-45e3-90c2-c2d898af8f36",
+     "off": 240,
+     "block": 28672
+    },
+    {
+     "uuid": "f2c65b37-30c1-45e3-90c2-c2d898af8f36",
+     "off": 240,
+     "block": 573440
+    }
+   ]
+  }
+ }
+}

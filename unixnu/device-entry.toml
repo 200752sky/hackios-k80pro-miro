@@ -1,0 +1,17 @@
+# 追加到 UniXNU/devices.toml；iOS 17 的 miro 条目保持原样
+[[device]]
+name = "miro-ios26"
+repository = "iola1999/hackios-redmi-k90-annibale"
+title = "Redmi K80 Pro (miro) - iOS 26 (K90 tree)"
+title_zh = "Redmi K80 Pro（miro）— iOS 26（K90 树）"
+format = 2
+legacy_page = "preserve"
+soc = "SM8750"
+summary = "Path A: K90 annibale tree + miro board layer (1440x3200 panel, Focaltech touch, WCN7850); iOS 17 target kept"
+board = "miro"
+os_profile = "ios-26.6.2-23G90"
+components = [
+  "ArmDTPlatform", "ArmCpu", "SoftwareAES", "ShengUfs", "VirtioMmioBlock", "RamBlock",
+  "Adreno830", "AnnibaleMetal", "XnuPrelink", "DarwinBoot", "AppleKeyStoreState"
+]
+record_state = "experimental"

@@ -1,0 +1,22 @@
+version = 1
+[boot]
+timeout = 1
+default = "wdt"
+[kits]
+autoload = false
+[[entry]]
+id = "wdt"
+title = "MiroWdtTest"
+type = "efi"
+path = "Payloads/MiroWdtTest.efi"
+args = "mode=20"
+[[entry]]
+id = "reset"
+title = "Restart"
+type = "action"
+action = "reset"
+[[entry]]
+id = "shutdown"
+title = "Power off"
+type = "action"
+action = "shutdown"

@@ -1,0 +1,38 @@
+# iOS 26 profile 模板：复制为 UniXNU/profiles/os/ios-26.6.2-23G90/profile.toml 后按实际 IPSW 填写。
+# 结构与 ipados-17.7.11-21H461 一致；iOS 17 的 profile 保持不动。
+
+[os]
+name = "ios-26.6.2-23G90"
+darwin = "TBD"            # 取自 iPhone18,3 26.6.2 的内核版本
+xnu_version = "TBD"       # K90 用 XNU 12377（hackios-xnu-kernel 分支 k90-port）
+xnu_revision = "TBD"
+driverkit_tag = "TBD"
+trustcache_tag = "TBD"
+abi = ["IOGPUFamily", "IOHIDFamily", "IOMobileGraphicsFamily"]
+
+[ipsw]
+url = "https://updates.cdn-apple.com/2026SummerFCS/c2f9fa07-0acc-4038-99f4-d7a4b1ac9c06/iPhone18,3_26.6.2_23G90_Restore.ipsw"
+product = "iPhone18,3"
+version = "26.6.2"
+build = "23G90"
+device_class = "TBD"      # 从 IPSW BuildManifest 取
+chip_id = "TBD"
+board_id = "TBD"
+fetch = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustCache"]
+
+[ipsw.sha256]
+TBD = "TBD"
+
+[kernel.prelink]
+tool = "kits/XnuPrelink/emit_prelink.py"      # 或改用 K90 的 xnu26/build-macos.sh 产出
+kernel = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf"
+kernelcache_sha256 = "TBD"
+slide = "-0x1000000"
+early_security_init = "TBD"
+roots = ["TBD"]
+
+[payload]
+text_fixups = []
+trust_cache_sha256 = ["TBD"]
+
+# adt 段按 miro 实际值填写（root.model / product / chosen / defaults）

@@ -1,0 +1,16 @@
+version = 1
+[boot]
+timeout = 1
+default = "rst"
+[kits]
+autoload = false
+[[entry]]
+id = "rst"
+title = "Reset now"
+type = "action"
+action = "reset"
+[[entry]]
+id = "shutdown"
+title = "Power off"
+type = "action"
+action = "shutdown"
