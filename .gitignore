@@ -51,3 +51,6 @@
 
 # 文本转储
 *.txt
+
+# 非文本/临时配置
+embedded_unixnu.toml

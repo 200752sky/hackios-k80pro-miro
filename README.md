@@ -35,27 +35,20 @@ K90（`annibale`）与 K80 Pro（`miro`）同为 SM8750 平台，Wi‑Fi 同为 
 - **PCIe RC0**：parf `0x1c00000`、phy `0x1c06000`、dm_core `0x40000000`（ELBI `+0xf20`，iATU `+0x1000`）；BAR0 2 MiB
 - **帧缓冲**：splash / GOP `0xfc800000`，大小 `0x2b00000`（与 K90 同址同大小）
 
-详细来源与提取命令见 [`J123_FACTS.md`](J123_FACTS.md) 与 [`EXTRACT.md`](EXTRACT.md)。
+详细来源与提取命令见 [`docs/J123_FACTS.md`](docs/J123_FACTS.md) 与 [`docs/EXTRACT.md`](docs/EXTRACT.md)。
 
 ## 3. 仓库结构
 
 | 路径 | 内容 |
 |---|---|
-| `MIGRATION_PLAN.md` | 迁移总计划：板级事实提取、Wi‑Fi 栈复用、分阶段路线 |
-| `K90-MIGRATION-ASSESSMENT.md` | 转向 K90 方案的可行性与 Phase A–D 评估 |
-| `UEFI_BRINGUP_L0.md` | UEFI 亮屏记录：镜像解剖、进度色驱动与真机判读 |
-| `J123_FACTS.md` / `EXTRACT.md` | J1/J2/J3 只读判定结果；资产提取手册 |
-| `SESSION_NOTES_*.md` | 2026-12-03 / 12-04 各阶段实验记录与根因分析 |
-| `assets/` | `miro` 板级事实源文件副本：DTS、Panic 面板/触摸/显示/Wi‑Fi 驱动源码、MHI 私有头与 glue |
+| `docs/` | 迁移计划、评估、UEFI/内核 bring-up 记录、硬件取证与各阶段实验笔记（`MIGRATION_PLAN.md`、`K90-MIGRATION-ASSESSMENT.md`、`UEFI_BRINGUP_L0.md`、`J123_FACTS.md`、`EXTRACT.md`、`SESSION_NOTES_*.md`） |
+| `scripts/` | bring-up 期间的一次性分析、打补丁、打包与取证脚本（`.py`/`.sh`/`.ps1`/`.s`/`.c` 及少量配置 `*.toml`、`*.json`） |
+| `assets/` | `miro` 板级事实源文件副本：DTS、面板/触摸/显示/Wi‑Fi 驱动源码、MHI 私有头与 glue |
 | `patches-local/` | 内核源码改动快照与 `.patch`（`bsd_init`、`SourceStorage`、`OSKext`、`RamoopsLog`、`corecrypto` 等） |
-| `miroPkg/` | UEFI 进度色诊断驱动 `MiroProgressDxe`（GOP 就绪红 / ReadyToBoot 绿 / ExitBootServices 蓝） |
-| `mu/` | `MiroWdtTest` UEFI 看门狗测试驱动 |
-| `k90-boot/` | `miro` 版 stage0（arm64 汇编，无 libc）及其构建脚本 |
-| `unixnu/` | UniXNU 设备/profile 模板与骨架生成脚本 |
+| `board/` | 板级组件源码：`miroPkg/`（UEFI 进度色驱动 `MiroProgressDxe`）、`mu/`（`MiroWdtTest` 看门狗驱动）、`k90-boot/`（`miro` 版 stage0）、`unixnu/`（UniXNU 设备/profile 模板与骨架脚本） |
 | `ios26-23G90/` | 23G90 根镜像策略工具（`make-policies.py`、`scan_23g90.py`、`swap-23G90.sh`、`99-restore-23F84.sh`、元数据） |
-| `*.py`（顶层） | bring-up 期间的一次性分析、打补丁、打包与取证脚本 |
 
-> 顶层脚本中保留了大量开发机绝对路径（如 `G:\ios26\...`、`/home/...`），仅作过程留档；复用前请按本机环境修改。
+> 脚本中保留了大量开发机绝对路径（如 `G:\ios26\...`、`/home/...`），仅作过程留档；复用前请按本机环境修改。
 
 ## 4. 未纳入仓库的内容
 
