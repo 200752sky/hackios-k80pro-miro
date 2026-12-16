@@ -2,7 +2,7 @@
 
 > 基于 [iola1999/hackios-redmi-k90-annibale](https://github.com/iola1999/hackios-redmi-k90-annibale) 的 K90（`annibale`）iOS 26 技术栈，把 **REDMI K80 Pro（SM8750，代号 `miro`）** 的板级差异补进去：UEFI、面板、触摸、Wi‑Fi/PCIe、存储与根文件系统。
 
-> **状态：实验阶段 / 开发中。** 本仓库只是 bring-up 过程中的**源码、补丁、文档与诊断脚本**存档，不包含任何可刷写的系统镜像、iOS 系统文件或手机厂商固件，也**没有可用的发行包**。设备目前无法正常进入 iOS 用户态。
+> **状态：已进入 iOS 26 用户态并可日常使用（2026-12-16）。** 当前测试 payload 为 `iter392bx-ftsmulti.bin`：可启动 iOS 26.6.2（23G90）到桌面，Wi‑Fi 2.4G+5G、蓝牙（iOS bluetoothd/HCI）、TrollStore、多点触控、UFS Auto‑Hibern8 与降温 profile 均已上机验证。完整修复记录见 [docs/CURRENT_STATUS_20261216.md](docs/CURRENT_STATUS_20261216.md)。本仓库仍是源码/补丁/文档存档，**不包含可刷写的系统镜像、iOS 系统文件或手机厂商固件**。
 
 ## 1. 目标与思路
 
@@ -17,13 +17,25 @@ K90（`annibale`）与 K80 Pro（`miro`）同为 SM8750 平台，Wi‑Fi 同为 
 
 | 模块 | 与 K90 的差异 | 现状 |
 |---|---|---|
-| UEFI PlatformPkg | 板级内存映射、FD 基址、面板/显示驱动 | 🟡 可构建并被 LK 接受，早期引导仍在排查 |
-| 面板 | Novatek DDIC，1440×3200 @120 Hz，cmd mode + DSC | 🟡 时序与初始化序列已提取，UEFI 面板 XML 已生成 |
-| 触摸 | Focaltech FT3683G，SPI 19 MHz（K90 为 Goodix） | 🟡 总线/引脚/电源与固件已只读取证，驱动未移植 |
-| Wi‑Fi / PCIe | `peach`（`bd_p81.elf`），K90 为 `kiwi`（`bd_p11.elf`）；引脚与 PCIe RC0 布局一致 | 🟡 PCIe/MHI 上电顺序与 BAR 窗口已整理，ath12k 复用进行中 |
-| 存储 / 根文件系统 | 原厂方案走 Apple IOStorageFamily/APFS kext；备选 K90 的内置 APFS+UFS 栈 | 🟡 两条路线均在调试，未挂载成功 |
-| 内核 | XNU 12377（arm64），设备补丁随版本漂移 | 🟡 可启动到 `bsd_init` / panic 文本屏阶段 |
-| 用户态 | — | ❌ 未进入 |
+| 启动到 iOS 用户态 | — | ✅ 已能启动到 iOS 26.6.2 (23G90) 桌面并日常使用；当前测试 payload 见状态记录 |
+| 面板 / 显示 / GPU | Novatek DDIC，1440×3200 @120 Hz，cmd mode + DSC | ✅ 面板、Metal、视频硬解可用；B 站缓存行流式 YUV + 消闪（pk76） |
+| 触摸 | Focaltech FT3683G（SPI / 手工位操作） | ✅ 单指与多指；720 节点电容图 8 连通分割，独立 finger slot 0..2 实测 |
+| Wi‑Fi / PCIe | `peach`（`bd_p81.elf`），K90 为 `kiwi` | ✅ 2.4G+5G 双扫描合并、5G 自动连接、Wi‑Fi 重开恢复扫描 |
+| 蓝牙 | Brahma `brhbtfw20.tlv` / `brhbtnv20.bin` | ✅ Brahma 固件下载、bluetoothd/HCI/LE 打通；A2DP 路由通，音质仍受 115200 带宽限制 |
+| 存储 / 根文件系统 | 走 miro 的 UFS/APFS + loader 交还 | ✅ APFS root 可启动；UFS native + Auto‑Hibern8 已启用（loader_return reason 13 保护） |
+| 内核 | XNU 12377（arm64），补丁随版本漂移 | ✅ boot-defaults、UFS backport、多点触控、降温 profile 均已并入当前测试内核 |
+| 用户态 | — | ✅ 桌面、多个 App（含汽水音乐/Audion/TrollStore 安装 App）、音视频 |
+
+### 2026-12-16 已修复功能（摘要）
+
+- **Wi‑Fi**：2.4G + 5G 双扫描合并、`vdev_start` 5G 信道表修复、扫描目标保留全部 BSS、Wi‑Fi 关闭再打开恢复扫描。
+- **蓝牙**：Brahma 固件（`brhbtfw20.tlv`/`brhbtnv20.bin`）适配、2 ms pacing、NVM `cresp=6` 容错、HCI reset、LE scan、launchd 缓存合并、BlueTool 替身、iOS bluetoothd 通道与 HCI 流量；修复重开扫描；A2DP 路由修复（路由通，音质仍有已知限制）。
+- **TrollStore**：root 增加 `/annibale/Applications/TrollStore.app`，清理旧容器后重新注册并成功打开。
+- **UFS Auto‑Hibern8 与 boot‑defaults**：移植 K90 v0.3.3 UFS 驱动；修复 miro 的 `unit6`（512B 无 GPT）导致 `ufs_native_map()` 全部回退 loader 的问题；`annibale_ufs_quiesce()` 改 bool 并在失败时保留资源；默认值表只放 `ufs_native_auto_hibern8=2`。
+- **屏幕多点触控**：`annibale_fts.c` 从单质心改为 8 连通多峰分割 + 逐指槽位追踪；日志已见 slot 0/1/2。
+- **降温 profile**：`touch_poll_us=4000`、`fb_threads=2`、`cpufreq_mhz=2400`，保留 120 Hz 与 GPU 策略；实测待机 CPU 频率显著下降。
+
+详情、日志证据、限制和当前 payload/kernel SHA 见 [docs/CURRENT_STATUS_20261216.md](docs/CURRENT_STATUS_20261216.md)。
 
 ## 2. 关键硬件事实（只读实测）
 
@@ -47,6 +59,8 @@ K90（`annibale`）与 K80 Pro（`miro`）同为 SM8750 平台，Wi‑Fi 同为 
 | `patches-local/` | 内核源码改动快照与 `.patch`（`bsd_init`、`SourceStorage`、`OSKext`、`RamoopsLog`、`corecrypto` 等） |
 | `board/` | 板级组件源码：`miroPkg/`（UEFI 进度色驱动 `MiroProgressDxe`）、`mu/`（`MiroWdtTest` 看门狗驱动）、`k90-boot/`（`miro` 版 stage0）、`unixnu/`（UniXNU 设备/profile 模板与骨架脚本） |
 | `ios26-23G90/` | 23G90 根镜像策略工具（`make-policies.py`、`scan_23g90.py`、`swap-23G90.sh`、`99-restore-23F84.sh`、元数据） |
+| `patches-local/current-20261216/` | 2026-12-16 当前源码快照：`xnu/files/{bsd/dev/annibale,bsd/dev/pk,bsd/dev/mhi,osfmk/arm64/loader_return.c,iokit/Kernel/MiniFramebufferYuv.inc}`、`xnu26/files` + `patches`、已打补丁的 `bootargs.c`、本次构建脚本与 BlueTool/launchd 配置 |
+| `docs/CURRENT_STATUS_20261216.md` | 已修复功能总表、关键修复、日志证据、限制与当前基线 |
 
 > 脚本中保留了大量开发机绝对路径（如 `G:\ios26\...`、`/home/...`），仅作过程留档；复用前请按本机环境修改。
 
