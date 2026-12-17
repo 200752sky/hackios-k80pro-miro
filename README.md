@@ -2,7 +2,7 @@
 
 > 基于 [iola1999/hackios-redmi-k90-annibale](https://github.com/iola1999/hackios-redmi-k90-annibale) 的 K90（`annibale`）iOS 26 技术栈，把 **REDMI K80 Pro（SM8750，代号 `miro`）** 的板级差异补进去：UEFI、面板、触摸、Wi‑Fi/PCIe、存储与根文件系统。
 
-> **状态：已进入 iOS 26 用户态并可日常使用（2026-12-16）。** 当前测试 payload 为 `iter392bx-ftsmulti.bin`：可启动 iOS 26.6.2（23G90）到桌面，Wi‑Fi 2.4G+5G、蓝牙（iOS bluetoothd/HCI）、TrollStore、多点触控、UFS Auto‑Hibern8 与降温 profile 均已上机验证。完整修复记录见 [docs/CURRENT_STATUS_20261216.md](docs/CURRENT_STATUS_20261216.md)。本仓库仍是源码/补丁/文档存档，**不包含可刷写的系统镜像、iOS 系统文件或手机厂商固件**。
+> **状态：已进入 iOS 26 用户态（2026-12-16）。** 当前测试 payload 为 `iter392bx-ftsmulti.bin`：可启动 iOS 26.6.2（23G90）到桌面，Wi‑Fi 2.4G+5G、蓝牙（iOS bluetoothd/HCI）、TrollStore、多点触控、UFS Auto‑Hibern8 与降温 profile 均已上机验证。完整修复记录见 [docs/CURRENT_STATUS_20261216.md](docs/CURRENT_STATUS_20261216.md)。本仓库仍是源码/补丁/文档存档，**不包含可刷写的系统镜像、iOS 系统文件或手机厂商固件**。
 
 ## 1. 目标与思路
 
