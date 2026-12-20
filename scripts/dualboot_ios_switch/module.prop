@@ -1,0 +1,6 @@
+id=dualboot_ios_switch
+name=双系统：重启到 iOS (xnuloader)
+version=v1
+versionCode=1
+author=hackios
+description=Android → iOS：通过 BootControl HAL 将活动槽切到 boot_b (xnuloader) 并重启，启动 iOS / Fastboot 菜单。

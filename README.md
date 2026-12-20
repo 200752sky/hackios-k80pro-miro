@@ -2,7 +2,7 @@
 
 > 基于 [iola1999/hackios-redmi-k90-annibale](https://github.com/iola1999/hackios-redmi-k90-annibale) 的 K90（`annibale`）iOS 26 技术栈，把 **REDMI K80 Pro（SM8750，代号 `miro`）** 的板级差异补进去：UEFI、面板、触摸、Wi‑Fi/PCIe、存储与根文件系统。
 
-> **状态：已进入 iOS 26 用户态（2026-12-18）。** 生产保底 payload 为 `iter392co-mf2.bin`；最新候选 `iter392cy-periret.bin`（重建树 + GPU 地址空间修复 + BT bring-up retry，attempt 1 与重试后的 HCI 都已通过）。已知未解决：AirPods 音量不可调；重建树尚非生产基线。完整修复记录见 [docs/CURRENT_STATUS_20261218.md](docs/CURRENT_STATUS_20261218.md)（以及 [2026-12-16](docs/CURRENT_STATUS_20261216.md)、[2026-12-17](docs/CURRENT_STATUS_20261217.md)）。本仓库仍是源码/补丁/文档存档，**不包含可刷写的系统镜像、iOS 系统文件或手机厂商固件**。
+> **状态：已进入 iOS 26 用户态，并完成持久化双系统启动与 APFS 扩容（2026-12-20）。** `boot_b` 内置 `xnuloader dual02` + 独立 XNUP 载荷，开机无需电脑即可在 iOS / Android / Fastboot 菜单切换；Android 侧可用 KernelSU 模块一键切回 iOS。iOS 数据容器已扩到 47.97 GiB（iOS 显示总空间 **64 GiB / 可用约 36 GiB**），Android userdata 保留 168 GiB；独立 APFS 数据卷 `darwin_var` 与 `darwin_nvram` 跨重启保留。相机：后摄拍照可用、前摄预览/成片方向已修，前摄颜色发灰偏绿与拍摄延迟仍未解决。完整记录见 [docs/CURRENT_STATUS_20261220.md](docs/CURRENT_STATUS_20261220.md) 与 [2026-12-18](docs/CURRENT_STATUS_20261218.md)（以及 [2026-12-16](docs/CURRENT_STATUS_20261216.md)、[2026-12-17](docs/CURRENT_STATUS_20261217.md)）。本仓库仍是源码/补丁/文档存档，**不包含可刷写的系统镜像、iOS 系统文件或手机厂商固件**。
 
 ## 1. 目标与思路
 
@@ -25,14 +25,16 @@ K90（`annibale`）与 K80 Pro（`miro`）同为 SM8750 平台，Wi‑Fi 同为 
 | 🟡 | 蓝牙与音频 | Brahma 固件下载、iOS bluetoothd/HCI、LE 扫描、开关重连可用；A2DP 路由已通，但 **115200 UART 带宽**导致音质仍刺耳（未解决） |
 | ✅ | 触摸与按键 | Focaltech FT3683G 多点触控可用（单指 / 双指 / 三指，slot 0–2 已实测）；按键与自动解锁沿用已有支持 |
 | 🟡 | 图形与显示 | 1440×3200 @120 Hz 硬件渲染、Metal、视频硬解可用；B 站缓存行流式 + 消闪约 47–56 fps；未做全量 3D 性能验收 |
-| ✅ | 存储与 UFS | APFS root 可启动；UFS native（LUN 0–5）与 **Auto‑Hibern8** 已启用；loader 交还保护已补 `loader_return` reason 13 |
+| ✅ | 存储与 UFS | APFS root 可启动；UFS native（LUN 0–5）与 **Auto‑Hibern8** 已启用；loader 交还保护已补 `loader_return` reason 13；独立 `darwin_var` APFS 数据卷 + `darwin_nvram` 持久化；iOS 总空间已扩到 64 GiB |
+| ✅ | 双系统与启动菜单 | `boot_b` 持久化 `xnuloader dual02`（内置内核+ramdisk+rdimage），冷启动菜单可选 iOS / Android / Fastboot，无需电脑；Android 侧 KernelSU 模块一键切回 iOS；`userdata` 168G 与 Android 数据保留 |
+| 🟡 | 相机 | 后摄 Camera.app 原生 UI 与拍照可用；前摄预览/成片方向已修；前摄调色发灰偏绿、拍摄延迟与 Video 模式重载未解决 |
 | ✅ | 内核与启动 | XNU 12377 可启动并正常重启回到 loader；boot‑defaults 机制已移植（miro 最小表仅 `ufs_native_auto_hibern8=2`） |
 | 🟡 | 电池与温控 | 降温 profile（`touch_poll_us=4000`、`fb_threads=2`、`cpufreq_mhz=2400`）降低待机 CPU 峰值；**充电时电池仍可到约 46 °C**；电池温度护栏、长时功耗/延迟未测 |
-| ❌ | 暂未实现 / 未验证 | 蜂窝网络/5G、相机、传感器、定位、隔空投送、屏幕镜像、CarPlay、双系统切换等当前 miro 版本未做 |
+| ❌ | 暂未实现 / 未验证 | 蜂窝网络/5G、传感器、定位、隔空投送、屏幕镜像、CarPlay 等当前 miro 版本未做 |
 
 <!-- 版式参照支持状态截图；状态按 miro 实际验证结果填写，未照抄其他项目的能力。 -->
 
-详情、日志证据、限制和当前 payload/kernel SHA 见 [docs/CURRENT_STATUS_20261216.md](docs/CURRENT_STATUS_20261216.md)。
+详情、日志证据、限制和当前 payload/kernel SHA 见最新 [docs/CURRENT_STATUS_20261220.md](docs/CURRENT_STATUS_20261220.md)、[docs/CURRENT_STATUS_20261218.md](docs/CURRENT_STATUS_20261218.md) 与 [docs/CURRENT_STATUS_20261216.md](docs/CURRENT_STATUS_20261216.md)。
 
 ## 3. 关键硬件事实（只读实测）
 
@@ -57,7 +59,10 @@ K90（`annibale`）与 K80 Pro（`miro`）同为 SM8750 平台，Wi‑Fi 同为 
 | `board/` | 板级组件源码：`miroPkg/`（UEFI 进度色驱动 `MiroProgressDxe`）、`mu/`（`MiroWdtTest` 看门狗驱动）、`k90-boot/`（`miro` 版 stage0）、`unixnu/`（UniXNU 设备/profile 模板与骨架脚本） |
 | `ios26-23G90/` | 23G90 根镜像策略工具（`make-policies.py`、`scan_23g90.py`、`swap-23G90.sh`、`99-restore-23F84.sh`、元数据） |
 | `patches-local/current-20261216/` | 2026-12-16 当前源码快照：`xnu/files/{bsd/dev/annibale,bsd/dev/pk,bsd/dev/mhi,osfmk/arm64/loader_return.c,iokit/Kernel/MiniFramebufferYuv.inc}`、`xnu26/files` + `patches`、已打补丁的 `bootargs.c`、本次构建脚本与 BlueTool/launchd 配置 |
+| `docs/CURRENT_STATUS_20261220.md` | 持久化双系统启动、APFS 离线扩容 64 GiB、前摄方向修复与相机限制 |
 | `docs/CURRENT_STATUS_20261216.md` | 已修复功能总表、关键修复、日志证据、限制与当前基线 |
+| `scripts/apfs_grow.py`、`scripts/make_boot_dual.py` | 离线 APFS 容器扩容补丁生成器、独立启动镜像合成脚本 |
+| `scripts/dualboot_ios_switch/`、`patches-local/current-20261220/` | KernelSU Android→iOS Action 与 K80 xnuloader 持久化/槽识别源码 |
 
 > 脚本中保留了大量开发机绝对路径（如 `G:\ios26\...`、`/home/...`），仅作过程留档；复用前请按本机环境修改。
 
