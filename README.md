@@ -71,8 +71,8 @@ K90（`annibale`）与 K80 Pro（`miro`）同为 SM8750 平台，Wi‑Fi 同为 
 以下内容体积大、属于第三方专有材料或仅与本机相关，已通过 [`.gitignore`](.gitignore) 排除，不在仓库与任何分发物中：
 
 - 系统镜像、引导镜像与固件：`*.img`、`*.bin`、`*.efi`、`*.fd`、`*.elf`、`*.macho`、`*.xnup`、`*.apfs`、`*.apk`、`*.ipa` 等
-- Apple 专有二进制及从 IPSW / 本机提取的产物（`ios26-23G90/keys/`、`policy-*/`、内核缓存、Userland 等）
-- `work/`（参考仓库克隆、构建树、IPSW 解包）、`boot26_fd_modules/`、`boot26_esp/`、`vr/`、`autolog/`、`vidframes*/`
+- Apple 专有二进制及从 IPSW / 本机提取的密钥、策略、内核缓存、Userland 等产物
+- 本机参考仓库克隆、构建树、IPSW 解包、固件模块清单、帧采集与实验日志等过程目录
 - 构建与实验日志：`*.log`、`*.dis`、`*.o`、`*.out`、`*.txt`
 
 ## 6. 参考与致谢
