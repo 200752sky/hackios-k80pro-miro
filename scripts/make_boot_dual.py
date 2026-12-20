@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a K80 standalone boot image whose kernel is gzip(BootShim + UEFI FD + XNUP payload).
 
-usage: make_boot_dual.py --ref boot26-net1.img --fd SILICIUM_UEFI.fd --payload K80Pro-standalone.bin -o boot-ios-dual.img
+usage: make_boot_dual.py --ref reference-boot.img --fd uefi.fd --payload standalone-payload.xnup -o dual-boot.img
 
 The output must still be padded to 96 MiB and given an AVB hash footer before flashing boot_b.
 """

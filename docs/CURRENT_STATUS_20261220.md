@@ -24,14 +24,14 @@ K80 原分区表末尾预留了 iOS 专用空间；本轮把 Android `userdata` 
 
 ### 1.2 持久化 boot_b 与启动菜单（无需电脑）
 
-- 传统方式只用 `fastboot boot boot26-net1.img` 把 loader 放进内存，再用 `fastboot stage` 上传 payload；断电即失效。
+- 传统方式只用 `fastboot boot reference-boot.img` 把 loader 放进内存，再用 `fastboot stage` 上传 payload；断电即失效。
 - 现在把**独立载荷**封装进 boot 镜像刷到 `boot_b`：kernel 解压后是 `BootShim + UEFI FD + XNUP(内核+ramdisk+rdimage)`。
   K80 BootShim 将追加载荷地址写到 `0xA7400000`（magic `MIRO`，`[1]`=payload 地址，`[2]`=长度）。
 - 修改 `xnuloader`：
   1. `loader_04_fault_payload_nvram.inc` 的 `parse_payload()`：当 `PAYLOAD_BASE` 无 `XNUP` magic 时，读取 `0xA7400000` 交接，若为合法 XNUP 则复制到保留窗口 `PAYLOAD_BASE=0xEB700000` 再按原路径解析。
   2. `slot_choice.h` 的 `boot_image_is_loader()`：除 K90 的 header v1 外，支持 K80 的 header v4 判定——原厂 Android 内核为未压缩 MZ，loader 镜像为偏移 4096 的 gzip（`0x1f 0x8b`）。
 - 重新编译 `loader-phone.efi`（`LOADER_VERSION=dual02`）→ 拷入 Mu-Silicium `UniXNUPkg/Application/UniXNU/` → `build_uefi.py -d miro2` 重编 UEFI FD。
-- `scripts/make_boot_dual.py` 以 `boot26-net1.img` 的 BootShim/DTB/尾部为外壳，替换 FD 并在 FD 后追加独立 XNUP；之后补到 96 MiB 并加 AVB hash footer 再 `fastboot flash boot_b`。
+- `scripts/make_boot_dual.py` 以 `reference-boot.img` 的 BootShim/DTB/尾部为外壳，替换 FD 并在 FD 后追加独立 XNUP；之后补到 96 MiB 并加 AVB hash footer 再 `fastboot flash boot_b`。
 - 启动日志确认：`embedded payload at ... copied to eb700000`、`slot: loader image in boot_a=0 boot_b=1: loader_slot=b android_slot=a`。
 - **开机菜单**：冷启动自动显示 iOS / Android / Fastboot Diagnostics；5 秒倒计时，音量上/下移动、电源键确认；默认自动进 iOS。选择 Android 调 `slot_set_active_other()` 修改 LUN0/LUN4 GPT 活动槽并重启，已实测进入 Android 15 `_a`。
 - **Android 再切回 iOS**：`boot_b` 是 loader，Android 在 `_a`。Android 侧调用 BootControl AIDL HAL：
@@ -92,7 +92,7 @@ dd if=/dev/block/sda of=/dev/block/sda bs=1M skip=233779 seek=201010 count=16352
 # 6) reboot -> Android 168G；KSU Action -> iOS 64G
 ```
 
-- 备份位于本机 `H:\k80ios64\`（不在仓库）：`darwin_orig16.bin`、`var_orig16.bin`、`gpt_pre_head.bin`、`gpt_pre_tail.bin`、`apfs_patch/`。
+- 备份保存在独立的本机备份介质（不纳入仓库）：扩容前 GPT 主/备表、原始 `darwin`/`darwin_var` 分区镜像，以及 `apfs_grow.py` 输出的补丁目录（`manifest.json` + `bXXXXXXXX.bin`）。
 - 关键 LBA 计算：`f2fs-resize` 需目标 4 KiB 块数按 512 对齐；`userdata` 目标 44,139,008 块对应 `new_userdata_end=47,264,255`。
 
 ## 3. 相机 bring-up（2026-12-19~20，部分完成）
@@ -115,6 +115,6 @@ dd if=/dev/block/sda of=/dev/block/sda bs=1M skip=233779 seek=201010 count=16352
 
 - `docs/CURRENT_STATUS_20261220.md`（本文）
 - `scripts/apfs_grow.py`：离线 APFS 容器 grow 补丁生成器（含本次使用的参数与校验）。
-- `scripts/make_boot_dual.py`：从参考 boot 镜像 + 新 UEFI FD + 独立 XNUP 合成 `boot-ios-dual.img`。
+- `scripts/make_boot_dual.py`：从参考 boot 镜像 + 新 UEFI FD + 独立 XNUP 合成 `dual-boot.img`。
 - `scripts/dualboot_ios_switch/`：KernelSU 一键从 Android 切回 iOS 的模块 Action。
 - `patches-local/current-20261220/xnuloader/{loader_04_fault_payload_nvram.inc,slot_choice.h}`：K80 持久化载荷与 v4 槽识别源码。

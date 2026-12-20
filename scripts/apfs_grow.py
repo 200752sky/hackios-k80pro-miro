@@ -1,11 +1,29 @@
 #!/usr/bin/env python3
-import struct, os, sys, json, hashlib
-sys.path.insert(0, '/home/g12233/hackios/userland/tools/apfs')
-import mkapfs as M
+"""Offline grow patch generator for the K80 darwin_var APFS container.
 
-BS=4096; OLD_BC=4186112; NEW_BC=12574720
-SRC='/mnt/h/k80ios64/var_orig16.bin'
-OUT='/mnt/h/k80ios64/apfs_patch'
+usage: apfs_grow.py INPUT_IMAGE OUTPUT_DIR [--new-blocks N]
+
+INPUT_IMAGE is the raw darwin_var partition/container image; the current K80
+layout has 4,186,112 blocks of 4 KiB. OUTPUT_DIR receives one 4 KiB file for
+each non-zero modified/new block (bXXXXXXXX.bin) and manifest.json. All-zero
+blocks of the new metadata region must be zeroed separately on the target.
+"""
+import argparse, struct, os, json
+
+BS=4096; OLD_BC=4186112
+T_NX, T_BTREE, T_BTNODE, T_SPACEMAN, T_CAB, T_CIB = 0x1, 0x2, 0x3, 0x5, 0x6, 0x7
+T_FREE_QUEUE, T_OMAP, T_CPMAP, T_FS, T_REAPER = 0x9, 0xb, 0xc, 0xd, 0x11
+EPHEMERAL, PHYSICAL = 0x80000000, 0x40000000
+BTNODE_ROOT, BTNODE_LEAF, BTNODE_FIXED = 0x1, 0x2, 0x4
+BTREE_ALLOW_GHOSTS, BTREE_EPHEMERAL = 0x4, 0x8
+BTOFF_INVALID = 0xffff
+SM_BITMAP_XID_OFF = 0x150
+
+ap = argparse.ArgumentParser(description='Generate offline APFS container grow patch blocks')
+ap.add_argument('input'); ap.add_argument('output_dir')
+ap.add_argument('--new-blocks', type=int, default=12574720)
+a = ap.parse_args()
+SRC, OUT, NEW_BC = a.input, a.output_dir, a.new_blocks
 os.makedirs(OUT, exist_ok=True)
 
 def rd(b):
@@ -123,7 +141,7 @@ for ci in range(cibs):
         if rem: used+=bin(bm[count//8]&((1<<rem)-1)).count('1')
         bmap_addr=ip_base+ch
         struct.pack_into('<QQIIQ',cblk,40+32*i,new_xid,start,count,count-used,bmap_addr)
-    seal(cblk,cib_base+ci,new_xid,M.PHYSICAL|M.T_CIB)
+    seal(cblk,cib_base+ci,new_xid,PHYSICAL|T_CIB)
     patch[cib_base+ci]=bytes(cblk)
 # internal pool bitmap
 ipbm=bytearray(BS)
@@ -144,27 +162,27 @@ for i in range(ip_bmap_blocks):
     nxt=0xffff if (i<ip_bm_size or i==ip_bmap_blocks-1) else i+1
     struct.pack_into('<H',sm,bm_free_next_off+2*i,nxt)
 for i in range(cibs): struct.pack_into('<Q',sm,cib_addr_off_new+8*i,cib_base+i)
-seal(sm,1024,new_xid,M.EPHEMERAL|M.T_SPACEMAN)
+seal(sm,1024,new_xid,EPHEMERAL|T_SPACEMAN)
 patch[4052]=bytes(sm)
 # reaper at4053
 reaper=bytearray(BS); struct.pack_into('<Q',reaper,32,1); struct.pack_into('<I',reaper,64,1); struct.pack_into('<I',reaper,108,BS-112)
-seal(reaper,1025,new_xid,M.EPHEMERAL|M.T_REAPER); patch[4053]=bytes(reaper)
+seal(reaper,1025,new_xid,EPHEMERAL|T_REAPER); patch[4053]=bytes(reaper)
 # free queues
 for bno,oid,limit in ((4054,1026,ip_fq_node_limit(chunks)),(4055,1027,512)):
     fq=bytearray(BS); toc=((BS-56)//(16+8+4))*4
-    struct.pack_into('<HHI',fq,32,M.BTNODE_ROOT|M.BTNODE_LEAF|M.BTNODE_FIXED,0,0)
-    struct.pack_into('<HHHHHHHH',fq,40,0,toc,0,BS-56-toc-40,M.BTOFF_INVALID,0,M.BTOFF_INVALID,0)
-    struct.pack_into('<IIIIIIQQ',fq,BS-40,M.BTREE_EPHEMERAL|M.BTREE_ALLOW_GHOSTS,BS,16,8,16,8,0,1)
-    seal(fq,oid,new_xid,M.EPHEMERAL|M.T_BTREE,M.T_FREE_QUEUE); patch[bno]=bytes(fq)
+    struct.pack_into('<HHI',fq,32,BTNODE_ROOT|BTNODE_LEAF|BTNODE_FIXED,0,0)
+    struct.pack_into('<HHHHHHHH',fq,40,0,toc,0,BS-56-toc-40,BTOFF_INVALID,0,BTOFF_INVALID,0)
+    struct.pack_into('<IIIIIIQQ',fq,BS-40,BTREE_EPHEMERAL|BTREE_ALLOW_GHOSTS,BS,16,8,16,8,0,1)
+    seal(fq,oid,new_xid,EPHEMERAL|T_BTREE,T_FREE_QUEUE); patch[bno]=bytes(fq)
 # checkpoint map at94
 cpm=bytearray(rd(94))
-maps=[(M.EPHEMERAL|M.T_REAPER,0,BS,1025,4053),(M.EPHEMERAL|M.T_SPACEMAN,0,BS,1024,4052),(M.EPHEMERAL|M.T_BTREE,M.T_FREE_QUEUE,BS,1026,4054),(M.EPHEMERAL|M.T_BTREE,M.T_FREE_QUEUE,BS,1027,4055)]
+maps=[(EPHEMERAL|T_REAPER,0,BS,1025,4053),(EPHEMERAL|T_SPACEMAN,0,BS,1024,4052),(EPHEMERAL|T_BTREE,T_FREE_QUEUE,BS,1026,4054),(EPHEMERAL|T_BTREE,T_FREE_QUEUE,BS,1027,4055)]
 struct.pack_into('<II',cpm,32,1,len(maps))
 for i,(t,st,size,oid,paddr) in enumerate(maps): struct.pack_into('<IIIIQQQ',cpm,40+40*i,t,st,size,0,0,oid,paddr)
-seal(cpm,94,new_xid,M.PHYSICAL|M.T_CPMAP); patch[94]=bytes(cpm)
+seal(cpm,94,new_xid,PHYSICAL|T_CPMAP); patch[94]=bytes(cpm)
 # NXSB block95 and block0
 nx=bytearray(rd(95)); struct.pack_into('<Q',nx,40,NEW_BC); struct.pack_into('<Q',nx,96,new_xid+1)
-seal(nx,1,new_xid,M.EPHEMERAL|M.T_NX)
+seal(nx,1,new_xid,EPHEMERAL|T_NX)
 patch[95]=bytes(nx); patch[0]=bytes(nx)
 # write patch files
 nonzero=0

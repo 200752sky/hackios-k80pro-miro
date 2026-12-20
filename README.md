@@ -64,7 +64,7 @@ K90（`annibale`）与 K80 Pro（`miro`）同为 SM8750 平台，Wi‑Fi 同为 
 | `scripts/apfs_grow.py`、`scripts/make_boot_dual.py` | 离线 APFS 容器扩容补丁生成器、独立启动镜像合成脚本 |
 | `scripts/dualboot_ios_switch/`、`patches-local/current-20261220/` | KernelSU Android→iOS Action 与 K80 xnuloader 持久化/槽识别源码 |
 
-> 脚本中保留了大量开发机绝对路径（如 `G:\ios26\...`、`/home/...`），仅作过程留档；复用前请按本机环境修改。
+> 历史脚本可能保留过程记录中的本机路径占位；新增脚本已改为命令行参数，不依赖本机目录。复用前请按本机环境修改。
 
 ## 5. 未纳入仓库的内容
 
