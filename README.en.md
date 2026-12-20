@@ -70,6 +70,7 @@ K90 (`annibale`) and K80 Pro (`miro`) share SM8750, and their Wi-Fi is in the sa
 | 🟡 | K90 v0.3.3 generic optimizations | Candidate C device validation ([VALIDATION_20261221.md](docs/VALIDATION_20261221.md)): EDR preference effective, PiliPlus/GLES playback passes, normal reboot passes; 42/45 °C battery throttle not reached and Wi-Fi scan pressure not reproduced; photo wallpaper editor renders but Add fails to save (under investigation) |
 | ✅ | Kernel and boot | XNU 12377 boots and reboots back to the loader; boot-defaults ported (minimal miro table contains only `ufs_native_auto_hibern8=2`) |
 | 🟡 | Battery and thermal | Cool-down profile (`touch_poll_us=4000`, `fb_threads=2`, `cpufreq_mhz=2400`) lowers idle CPU peaks; **charging can still reach about 46 C**; thermal guard and long-run power/latency untested |
+| ✅ | Full K90 thermal and frequency alignment | CPU 90/82/95 C and GPU 90/85/95 C match K90 v0.3.3; removed `cpufreq_mhz=2400` and the old GPU cap, so the full SCMI table is actually reachable at 3532/4320 MHz. Boot-load windows reached both maximum levels and thermal limiting; idle cooled to about 71/64/59 C. GPU 1.1 GHz and high-temperature GPU throttling are not separately stress-tested yet. See [docs/K90_THERMAL_ALIGN_20261221.md](docs/K90_THERMAL_ALIGN_20261221.md) |
 | ❌ | Not implemented / not verified | Cellular/5G, sensors, location, AirDrop, screen mirroring, CarPlay, etc. |
 
 Details, log evidence, limitations and payload/kernel SHA-256 values: [docs/CURRENT_STATUS_20261220.md](docs/CURRENT_STATUS_20261220.md), [docs/CURRENT_STATUS_20261218.md](docs/CURRENT_STATUS_20261218.md) and [docs/CURRENT_STATUS_20261216.md](docs/CURRENT_STATUS_20261216.md).
@@ -101,6 +102,7 @@ Sources and extraction commands: [docs/J123_FACTS.md](docs/J123_FACTS.md) and [d
 | `docs/PREP_TORCH_BACKLIGHT_20261220.md`, `patches-local/current-20261220/torch-backlight/` | Offline torch/brightness preparation notes and K80 calibration patch sources (pending device verification) |
 | `docs/PREP_K90OPT_20261220.md`, `patches-local/current-20261220/k90opt/` | Offline preparation notes and actual K80 change patch for six K90 v0.3.3 generic optimizations (pending device verification) |
 | `docs/VALIDATION_20261221.md` | Candidate C on-device validation record: passes, untriggered threshold/pressure checks and wallpaper save failure evidence |
+| `docs/K90_THERMAL_ALIGN_20261221.md`, `patches-local/current-20261221/k90full-thermal/` | K90 v0.3.3 full CPU/GPU thermal and 3532/4320 MHz ceiling alignment notes, boot validation and K80 kernel patch |
 | `docs/WALLPAPER_BUILTIN_FIX_20261221.md`, `patches-local/current-20261221/wallpaper-fix/` | Root causes and device validation of the built-in wallpaper gallery fix, plus the K80 Metal texture-usage patch |
 | `docs/CURRENT_STATUS_20261216.md` | Supported-feature table, key fixes, log evidence, limitations and baseline |
 | `scripts/apfs_grow.py`, `scripts/make_boot_dual.py` | Offline APFS container grow patch generator and standalone boot image builder |

@@ -1,0 +1,51 @@
+--- a/xnu/files/bsd/dev/annibale/annibale_cpufreq.c
++++ b/xnu/files/bsd/dev/annibale/annibale_cpufreq.c
+@@ -83,7 +83,7 @@
+ #define DOWN_MS                 200
+ #define BOOST_MS                300
+ #define BOOST_MHZ               2500            /* (2438 on the phone: the desktop's frame times at 3072 were no better) */
+-#define CEILING_MHZ             3100
++#define CEILING_MHZ             0               /* 0: full SCMI level table (3532 / 4320 MHz); override with cpufreq_mhz=N */
+ #define BUSY_TARGET             800             /* thousandths */
+ #define REPORT_MS               30000
+ 
+@@ -91,9 +91,9 @@
+ #define TSENS_VALID             (1u << 21)
+ #define TSENS_STALE_MS          200     /* a reading older than this no longer stands in for a missing one */
+ #define TSENS_SENSORS           15      /* sensors are numbered from 1 and the widest group ends at 14 */
+-#define HOT_TENTHS              700
+-#define RELEASE_TENTHS          650
+-#define CUT_TENTHS              750
++#define HOT_TENTHS              900
++#define RELEASE_TENTHS          820
++#define CUT_TENTHS              950
+ #define BATT_WARM_C             42
+ #define BATT_WARM_RELEASE_C     40
+ #define BATT_HOT_C              45
+@@ -408,9 +408,9 @@
+ 		return;
+ 	}
+ 	attributes = out[0];
+-	ceiling = out[2];
++	ceiling = 0;
+ 	PE_parse_boot_argn("cpufreq_mhz", &cap, sizeof(cap));
+-	if (cap != 0 && (ceiling == 0 || cap * 1000 < ceiling)) {
++	if (cap != 0) {
+ 		ceiling = cap * 1000;
+ 	}
+ 	indexing = entry == 5 && (attributes & PERF_LEVEL_INDEXING);
+@@ -517,9 +517,9 @@
+ }
+ 
+ /*
+- * Battery temperature guard, ported from the K90 v0.3.3 thermal policy (battery clause only):
+- * 42 C caps at the boost level, 45 C at the slowest level, with 2 C release hysteresis. The
+- * CPU/GPU sensor thresholds and frequency ceiling keep this K80 tree's existing settings.
++ * K90 v0.3.3 thermal policy: CPU sensor limits 90/82/95 C (step down / release / cut),
++ * paired with a 42/45 C battery cap (boost / minimum level, 2 C release hysteresis).
++ * With no cpufreq_mhz boot cap the governor reaches the full SCMI table (3532 / 4320 MHz).
+  */
+ static uint32_t
+ batt_thermal_cap(uint32_t d)
+
+WSM_RC=1

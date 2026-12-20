@@ -70,6 +70,7 @@ K90（`annibale`）与 K80 Pro（`miro`）同为 SM8750 平台，Wi‑Fi 同为 
 | 🟡 | K90 v0.3.3 通用优化 | 候选 C 真机验证（[VALIDATION_20261221.md](docs/VALIDATION_20261221.md)）：EDR 配置生效、PiliPlus/GLES 播放通过、普通重启通过；电池 42/45 °C 未达阈值未实测、Wi-Fi 扫描压力未复现；照片墙纸编辑器可渲染但「添加」保存失败（待排查） |
 | ✅ | 内核与启动 | XNU 12377 可启动并正常重启回到 loader；boot‑defaults 机制已移植（miro 最小表仅 `ufs_native_auto_hibern8=2`） |
 | 🟡 | 电池与温控 | 降温 profile（`touch_poll_us=4000`、`fb_threads=2`、`cpufreq_mhz=2400`）降低待机 CPU 峰值；**充电时电池仍可到约 46 °C**；电池温度护栏、长时功耗/延迟未测 |
+| ✅ | K90 完整温控与满频对齐 | 内核 CPU 90/82/95 °C、GPU 90/85/95 °C 与 K90 v0.3.3 对齐；去掉 `cpufreq_mhz=2400`/旧 GPU 上限，SCMI 满表 3532/4320 MHz 实际可达，启动后压力窗口观测到两档满频与温度限档；空闲回落至约71/64/59 °C。GPU 最高1.1 GHz与高温触发尚未单独压测。见 [docs/K90_THERMAL_ALIGN_20261221.md](docs/K90_THERMAL_ALIGN_20261221.md) |
 | ❌ | 暂未实现 / 未验证 | 蜂窝网络/5G、传感器、定位、隔空投送、屏幕镜像、CarPlay 等当前 miro 版本未做 |
 
 <!-- 版式参照支持状态截图；状态按 miro 实际验证结果填写，未照抄其他项目的能力。 -->
@@ -103,6 +104,7 @@ K90（`annibale`）与 K80 Pro（`miro`）同为 SM8750 平台，Wi‑Fi 同为 
 | `docs/PREP_TORCH_BACKLIGHT_20261220.md`、`patches-local/current-20261220/torch-backlight/` | 手电筒与亮度调节的离线准备说明、K80 校准补丁源码（待上机验证） |
 | `docs/PREP_K90OPT_20261220.md`、`patches-local/current-20261220/k90opt/` | K90 v0.3.3 六项通用优化离线准备说明与 K80 实际改动补丁（待上机验证） |
 | `docs/VALIDATION_20261221.md` | 候选 C 真机验收记录：通过项、未见阈值/压力项及壁纸保存失败证据 |
+| `docs/K90_THERMAL_ALIGN_20261221.md`、`patches-local/current-20261221/k90full-thermal/` | K90 v0.3.3 完整 CPU/GPU 温控与 3532/4320 MHz 满频对齐说明、启动验证与 K80 内核补丁 |
 | `docs/WALLPAPER_BUILTIN_FIX_20261221.md`、`patches-local/current-20261221/wallpaper-fix/` | 系统内置壁纸加载失败的两个根因、修复与真机验证，以及 K80 Metal 纹理用途补丁 |
 | `docs/CURRENT_STATUS_20261216.md` | 已修复功能总表、关键修复、日志证据、限制与当前基线 |
 | `scripts/apfs_grow.py`、`scripts/make_boot_dual.py` | 离线 APFS 容器扩容补丁生成器、独立启动镜像合成脚本 |
