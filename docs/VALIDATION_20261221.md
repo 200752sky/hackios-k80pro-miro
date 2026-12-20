@@ -1,6 +1,6 @@
 # 上机验证记录 2026-12-21 — K90 通用优化候选 C（含手电/亮度候选 B）
 
-> 2026-12-21 后续：候选 C 的修复版 fix6 曾短时通过系统内置壁纸画廊加载，但随后 GPU 分配耗尽、backboardd/SpringBoard 崩溃循环，未通过稳定性验收；已回滚原稳定镜像，详见 [WALLPAPER_BUILTIN_FIX_20261221.md](WALLPAPER_BUILTIN_FIX_20261221.md) §4。
+> 2026-12-21 后续：fix6 全局纹理放宽导致 GPU 分配耗尽与崩溃循环后已回滚；随后 fix7/fix8 将改动收窄为 IOSurface-only 并限制 mobileassetd 开机只启动一次，设备当前运行 fix8，内置壁纸画廊/动态编辑器通过 8 分钟压力观察。见 [WALLPAPER_BUILTIN_FIX_20261221.md](WALLPAPER_BUILTIN_FIX_20261221.md) §5。
 
 真机为 REDMI K80 Pro，已通过 `fastboot flash boot_b` 刷入候选 C（96 MiB 候选 boot 镜像，内核 SHA-256 `666d25b8…`，root `1c8a17c9…`），完成一组交互测试；当前设备仍运行候选 C。原回滚镜像 SHA-256 `e6df0bef…`。
 

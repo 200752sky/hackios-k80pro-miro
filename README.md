@@ -66,7 +66,7 @@ K90（`annibale`）与 K80 Pro（`miro`）同为 SM8750 平台，Wi‑Fi 同为 
 | ✅ | 双系统与启动菜单 | `boot_b` 持久化 `xnuloader dual02`（内置内核+ramdisk+rdimage），冷启动菜单可选 iOS / Android / Fastboot，无需电脑；Android 侧 KernelSU 模块一键切回 iOS；`userdata` 168G 与 Android 数据保留 |
 | 🟡 | 相机 | 后摄 Camera.app 原生 UI 与拍照可用；前摄预览/成片方向已修；前摄调色发灰偏绿、拍摄延迟与 Video 模式重载未解决 |
 | ✅ | 手电筒与亮度调节 | 候选 C 真机验收通过：控制中心手电按钮出现，AVFlashlight/内核 `/dev/annibale-torch` 点亮 500/1000 并可关闭；亮度范围 15–5460（最低/最高面板回读一致），重启后保留亮度（2248）。见 [docs/VALIDATION_20261221.md](docs/VALIDATION_20261221.md) |
-| ❌ | 系统自带壁纸 | 修复尝试 fix6 短时加载通过（画廊与 iOS 26 编辑器），但约 5 分钟后 GPU 分配耗尽、backboardd/SpringBoard 崩溃循环；**未通过稳定性验收，已回滚原稳定镜像**，当前仍待安全修复。见 [docs/WALLPAPER_BUILTIN_FIX_20261221.md](docs/WALLPAPER_BUILTIN_FIX_20261221.md) |
+| ✅ | 系统自带壁纸 | fix8 已通过真机与 8 分钟动态壁纸压力观察：恢复 `duetexpertd`/`mobileassetd`（后者仅开机一次）并仅对 IOSurface 导入渲染目标补 ShaderRead，画廊全部缩略图与 iOS 26 动态壁纸编辑器正常，无 GPU 耗尽/SpringBoard 崩溃循环。每次开机仍有一条 `mobileassetd` 安全个性化后台报告。见 [docs/WALLPAPER_BUILTIN_FIX_20261221.md](docs/WALLPAPER_BUILTIN_FIX_20261221.md) |
 | 🟡 | K90 v0.3.3 通用优化 | 候选 C 真机验证（[VALIDATION_20261221.md](docs/VALIDATION_20261221.md)）：EDR 配置生效、PiliPlus/GLES 播放通过、普通重启通过；电池 42/45 °C 未达阈值未实测、Wi-Fi 扫描压力未复现；照片墙纸编辑器可渲染但「添加」保存失败（待排查） |
 | ✅ | 内核与启动 | XNU 12377 可启动并正常重启回到 loader；boot‑defaults 机制已移植（miro 最小表仅 `ufs_native_auto_hibern8=2`） |
 | 🟡 | 电池与温控 | 降温 profile（`touch_poll_us=4000`、`fb_threads=2`、`cpufreq_mhz=2400`）降低待机 CPU 峰值；**充电时电池仍可到约 46 °C**；电池温度护栏、长时功耗/延迟未测 |

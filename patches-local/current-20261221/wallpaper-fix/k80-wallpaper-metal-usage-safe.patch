@@ -1,0 +1,17 @@
+--- annibalemetal_texture.inc.before-shaderread	2026-12-20 09:25:37
++++ annibalemetal_texture.inc	2026-12-20 10:34:32
+@@ -763,6 +763,12 @@
+ 	shape.mip_levels = (unsigned)[d mipmapLevelCount];
+ 	shape.sample_count = (unsigned)[d sampleCount];
+ 	shape.usage = (unsigned)[d usage];
++	/* CoreAnimation/PosterBoard import a colour IOSurface render target whose descriptor omits
++	 * MTLTextureUsageShaderRead and then sample it in downsample_4_frag_lph. Only these imported
++	 * drawable textures get the extra sampling use; ordinary driver render targets keep their
++	 * descriptor bits, so animated wallpapers do not acquire extra sampler bindings. */
++	if ((shape.usage & MTLTextureUsageRenderTarget) && shape.pixel_format < 250)
++		shape.usage |= MTLTextureUsageShaderRead;
+ 	if (shape.pixel_format == 500 || shape.pixel_format == 505)
+ 		return rw_combined_yuv(self, d, s, p, &shape);
+ 	if (shape.pixel_format == 540 || shape.pixel_format == 542 || shape.pixel_format == 543 ||
+
+WSM_RC=0
