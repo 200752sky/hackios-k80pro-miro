@@ -1,0 +1,81 @@
+--- a/bsd/dev/annibale/annibale_torch.c
++++ b/bsd/dev/annibale/annibale_torch.c
+@@ -1,11 +1,10 @@
+ /*
+- * The flashlight of the REDMI K90 (annibale, SM8750 "sun"): the flash LED module of the PM8550
+- * (SPMI slave 1, registers 0xee00; the device tree's qcom,flash_led@ee00 under qcom,pm8550@1,
+- * line 20878 of the merged decompile, "qcom,qti-pm8350c-flash-led" -- four channels, the same
+- * block family as the POCO X5 Pro's PM8350C), with the rear flash LED on its
+- * channel 0. The camera's torch and flash hang off it: the camera nodes name pm8550_torch0
+- * (phandle 0x6b7, line 20945: torch, current step 12500 uA, max-current-ma 0x1f4 -- 500) and
+- * pm8550_flash0 (0x6b3, line 20988: flash, same step, 500 mA for 300 ms).
++ * The flashlight of the REDMI K80 Pro (miro, SM8750 "sun") and REDMI K90 (annibale): the flash LED
++ * module of the PM8550 (SPMI slave 1, registers 0xee00; the device tree's qcom,flash_led@ee00
++ * under qcom,pm8550@1, "qcom,qti-pm8350c-flash-led" -- four channels), with the rear flash LED
++ * on channel 0. K80 DTS qcom,torch_0: torch, current step 12500 uA, max-current-ma 0x7d -- 125 mA;
++ * qcom,camera-flash0 names torch_0 and torch_1, so this first K80 bring-up keeps the conservative
++ * single-channel 125 mA ceiling. (K90's torch0 ceiling was 500 mA.)
+  *
+  * Numbers come from the vendor driver of this platform, drivers/leds/leds-qti-flash.c of
+  * kernel_oneplus_sm8750 branch "sixteen" (the device tree's compatible names it), from the
+@@ -37,8 +36,8 @@
+  *                  torch current) for N seconds -- clamped to 1 to 5 -- then goes dark again,
+  *                  every write read back. This also brings the module up for the primitives
+  *                  below; without it they bring it up themselves when first asked.
+- *   torch_ma=M     the current of the test and of later light, 1 to 500 (the device tree's
+- *                  torch0 max-current-ma, line 20946).
++ *   torch_ma=M     the current of the test and of later light, 1 to 125 (K80 DTS torch_0
++ *                  max-current-ma 0x7d).
+  *   torch=3        instead of the test: the light for iOS until the run ends, through
+  *                  /dev/annibale-torch as on the POCO X5 Pro (level 0 to 1000 of torch_ma), on for
+  *                  torch_max_s at a time at most (default 30, at most 120). With any torch=N the
+@@ -389,7 +388,7 @@
+ #define FLASH_EN_LED_CTRL       0x4e            /* a bit per channel, lit */
+ 
+ #define IRES_MA                 12500           /* 12.5 mA as the device tree's qcom,ires-ua 0x30d4 */
+-#define TORCH_MAX_MA            500             /* the device tree's torch0 max-current-ma 0x1f4 */
++#define TORCH_MAX_MA            125             /* K80 DTS torch_0 max-current-ma 0x7d */
+ 
+ /*
+  * Bringing the module up: the arbiter's windows, its table, the module's channel, and the
+--- a/iokit/Kernel/MiniAppleARMBacklight.cpp
++++ b/iokit/Kernel/MiniAppleARMBacklight.cpp
+@@ -39,12 +39,13 @@
+ /*
+  * brightness: the panel's own range, from its minimum (qcom,mdss-dsi-bl-min-level) to its factory
+  * ceiling (mi,mdss-fac-brightness-max-level; what is above it is taken to be high brightness, inferred).
++ * K80 panel (miro): minimum 0x0f, factory ceiling 0x1554 (the DT's raw bl-max-level 0x3fff is wider).
+  * BrightnessMilliNits: what CoreBrightness assumes of a display without calibration, 5 to 400 nits
+  * (inferred). The two are mapped onto each other linearly. Both start at their maximum, as the picture
+  * does: not darkened.
+  */
+-#define kBLValueMin             5u
+-#define kBLValueMax             0x1a5eu
++#define kBLValueMin             15u
++#define kBLValueMax             0x1554u
+ #define kBLMilliNitsMin         5000u
+ #define kBLMilliNitsMax         400000u
+ #define kBLLevelFull            1024u
+--- a/iokit/Kernel/MiniFramebufferDCS.inc
++++ b/iokit/Kernel/MiniFramebufferDCS.inc
+@@ -1,6 +1,6 @@
+ /*
+  * The panel's own brightness, DCS 0x51 over DSI0, for the brightness iOS asks for
+- * (MiniAppleARMBacklight.cpp turns IOMFBBrightnessLevel into a panel value of 5 to 0x1a5e).
++ * (MiniAppleARMBacklight.cpp turns IOMFBBrightnessLevel into a panel value of 15 to 0x1554).
+  *
+  * Boot-arg fb_dcs, DCS_DEFAULT without it:
+  *   1  read only: DSI0's registers as the loader left them, and INTF1's frame count over 100 ms
+@@ -93,9 +93,9 @@
+ #define DSI_390_FIFO_CLEAR      0x2u
+ #define DSI_INTF_FRAME_COUNT    0xac
+ 
+-#define DCS_PANEL_MIN           5u              /* qcom,mdss-dsi-bl-min-level */
+-#define DCS_PANEL_MAX           0x1a5eu         /* mi,mdss-fac-brightness-max-level: above it taken as high brightness */
+-#define DCS_TEST_LEVEL          0x35au          /* qcom,mdss-brightness-init-level */
++#define DCS_PANEL_MIN           15u             /* K80 qcom,mdss-dsi-bl-min-level = 0x0f */
++#define DCS_PANEL_MAX           0x1554u         /* K80 mi,mdss-fac-brightness-max-level: above it taken as high brightness */
++#define DCS_TEST_LEVEL          0x266u          /* K80 qcom,mdss-brightness-init-level */
+ #define DCS_TEST_OTHER          0x200u
+ #define DCS_PERIOD_US           8333u           /* one refresh at 120 Hz (qcom,mdss-dsi-panel-framerate) */
+ #define DCS_IDLE_POLLS          200u            /* x 100 us */

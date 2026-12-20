@@ -65,6 +65,7 @@ K90（`annibale`）与 K80 Pro（`miro`）同为 SM8750 平台，Wi‑Fi 同为 
 | ✅ | 存储与 UFS | APFS root 可启动；UFS native（LUN 0–5）与 **Auto‑Hibern8** 已启用；loader 交还保护已补 `loader_return` reason 13；独立 `darwin_var` APFS 数据卷 + `darwin_nvram` 持久化；iOS 总空间已扩到 64 GiB |
 | ✅ | 双系统与启动菜单 | `boot_b` 持久化 `xnuloader dual02`（内置内核+ramdisk+rdimage），冷启动菜单可选 iOS / Android / Fastboot，无需电脑；Android 侧 KernelSU 模块一键切回 iOS；`userdata` 168G 与 Android 数据保留 |
 | 🟡 | 相机 | 后摄 Camera.app 原生 UI 与拍照可用；前摄预览/成片方向已修；前摄调色发灰偏绿、拍摄延迟与 Video 模式重载未解决 |
+| 🟡 | 手电筒与亮度调节 | 当前内核已含手电/背光驱动，历史日志有 DCS 0x51 写入；K80 校准候选 A/B 与源码补丁已离线准备（见 [docs/PREP_TORCH_BACKLIGHT_20261220.md](docs/PREP_TORCH_BACKLIGHT_20261220.md)），尚未上机验收 |
 | ✅ | 内核与启动 | XNU 12377 可启动并正常重启回到 loader；boot‑defaults 机制已移植（miro 最小表仅 `ufs_native_auto_hibern8=2`） |
 | 🟡 | 电池与温控 | 降温 profile（`touch_poll_us=4000`、`fb_threads=2`、`cpufreq_mhz=2400`）降低待机 CPU 峰值；**充电时电池仍可到约 46 °C**；电池温度护栏、长时功耗/延迟未测 |
 | ❌ | 暂未实现 / 未验证 | 蜂窝网络/5G、传感器、定位、隔空投送、屏幕镜像、CarPlay 等当前 miro 版本未做 |
@@ -97,6 +98,7 @@ K90（`annibale`）与 K80 Pro（`miro`）同为 SM8750 平台，Wi‑Fi 同为 
 | `ios26-23G90/` | 23G90 根镜像策略工具（`make-policies.py`、`scan_23g90.py`、`swap-23G90.sh`、`99-restore-23F84.sh`、元数据） |
 | `patches-local/current-20261216/` | 2026-12-16 当前源码快照：`xnu/files/{bsd/dev/annibale,bsd/dev/pk,bsd/dev/mhi,osfmk/arm64/loader_return.c,iokit/Kernel/MiniFramebufferYuv.inc}`、`xnu26/files` + `patches`、已打补丁的 `bootargs.c`、本次构建脚本与 BlueTool/launchd 配置 |
 | `docs/CURRENT_STATUS_20261220.md` | 持久化双系统启动、APFS 离线扩容 64 GiB、前摄方向修复与相机限制 |
+| `docs/PREP_TORCH_BACKLIGHT_20261220.md`、`patches-local/current-20261220/torch-backlight/` | 手电筒与亮度调节的离线准备说明、K80 校准补丁源码（待上机验证） |
 | `docs/CURRENT_STATUS_20261216.md` | 已修复功能总表、关键修复、日志证据、限制与当前基线 |
 | `scripts/apfs_grow.py`、`scripts/make_boot_dual.py` | 离线 APFS 容器扩容补丁生成器、独立启动镜像合成脚本 |
 | `scripts/dualboot_ios_switch/`、`patches-local/current-20261220/` | KernelSU Android→iOS Action 与 K80 xnuloader 持久化/槽识别源码 |

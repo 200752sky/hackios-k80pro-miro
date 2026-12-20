@@ -65,6 +65,7 @@ K90 (`annibale`) and K80 Pro (`miro`) share SM8750, and their Wi-Fi is in the sa
 | ✅ | Storage and UFS | APFS root boots; UFS native (LUN 0-5) and **Auto-Hibern8** enabled; loader-return protection adds `loader_return` reason 13; independent `darwin_var` APFS data volume + persistent `darwin_nvram`; iOS expanded to 64 GiB |
 | ✅ | Dual boot and boot menu | Persistent `xnuloader dual02` in `boot_b` (kernel+ramdisk+rdimage embedded); cold-boot menu selects iOS / Android / Fastboot without a PC; KernelSU module returns Android to iOS in one tap; 168 GB `userdata` and Android data preserved |
 | 🟡 | Camera | Native Camera.app UI and rear-camera photos work; front preview/capture orientation fixed; front colour grey/green cast, shutter latency and Video-mode reload remain unresolved |
+| 🟡 | Torch and brightness | Kernel already includes torch/backlight drivers and earlier logs show DCS 0x51 writes; K80 calibration candidates A/B and the source patch are prepared offline (see [docs/PREP_TORCH_BACKLIGHT_20261220.md](docs/PREP_TORCH_BACKLIGHT_20261220.md)), not yet verified on device |
 | ✅ | Kernel and boot | XNU 12377 boots and reboots back to the loader; boot-defaults ported (minimal miro table contains only `ufs_native_auto_hibern8=2`) |
 | 🟡 | Battery and thermal | Cool-down profile (`touch_poll_us=4000`, `fb_threads=2`, `cpufreq_mhz=2400`) lowers idle CPU peaks; **charging can still reach about 46 C**; thermal guard and long-run power/latency untested |
 | ❌ | Not implemented / not verified | Cellular/5G, sensors, location, AirDrop, screen mirroring, CarPlay, etc. |
@@ -95,6 +96,7 @@ Sources and extraction commands: [docs/J123_FACTS.md](docs/J123_FACTS.md) and [d
 | `ios26-23G90/` | 23G90 root-image policy tools and metadata |
 | `patches-local/current-20261216/` | 2026-12-16 source snapshots: `xnu/files/{bsd/dev/annibale,bsd/dev/pk,bsd/dev/mhi,osfmk/arm64/loader_return.c,iokit/Kernel/MiniFramebufferYuv.inc}`, `xnu26/files` + patches, patched `bootargs.c`, build scripts and launchd/BlueTool configs |
 | `docs/CURRENT_STATUS_20261220.md` | Persistent dual boot, offline APFS growth to 64 GiB, front-camera orientation fix and remaining camera limits |
+| `docs/PREP_TORCH_BACKLIGHT_20261220.md`, `patches-local/current-20261220/torch-backlight/` | Offline torch/brightness preparation notes and K80 calibration patch sources (pending device verification) |
 | `docs/CURRENT_STATUS_20261216.md` | Supported-feature table, key fixes, log evidence, limitations and baseline |
 | `scripts/apfs_grow.py`, `scripts/make_boot_dual.py` | Offline APFS container grow patch generator and standalone boot image builder |
 | `scripts/dualboot_ios_switch/`, `patches-local/current-20261220/` | KernelSU Android-to-iOS Action and K80 xnuloader persistent payload/slot detection sources |
