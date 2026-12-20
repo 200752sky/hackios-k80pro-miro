@@ -1,4 +1,6 @@
-# 系统自带壁纸加载失败的修复与真机验证（2026-12-21）
+# 系统自带壁纸加载：修复尝试、短时通过、稳定性回退与回滚（2026-12-21）
+
+> **当前状态（02:23 更新）：fix6 未通过稳定性验收，已回滚原稳定镜像。** 内置壁纸画廊曾短时加载成功，但约 5 分钟后 GPU/SpringBoard 进入崩溃循环。不要使用 fix6 作为日常镜像；设备当前运行原稳定版，系统可用。详见 §4。
 
 真机为 REDMI K80 Pro 上的 iOS 26.6.2（23G90）环境。修复前「设置 → 墙纸 → 添加新墙纸」黑屏；原稳定镜像同样复现，属于已有缺口而非候选 C 引入。修复后壁纸画廊全部缩略图正常显示，点击内置「iOS 26」壁纸能进入完整预览编辑器。
 
@@ -35,3 +37,12 @@
 - `libannibalemetal.dylib`：`e6a9ab573850f235c052301af08120d418183de320d4ecb3b87d8cdd1bb3d68b`；`AnnibaleMetal`：`fa6c1513c5aff0001415c8fee5373175a0434668c762d60b7747bbde2a266b31`。
 - 原稳定回滚镜像 SHA-256 仍为 `e6df0bef35633cd3518a8bb027e8c0e3f83ce70ae53e3475d197d2c98aed3142`，未改动。
 - 当前修复版仍保留 `bl_trace=1` 以及每条纹理创建最多 40 行的 `texture descriptor:` 调试输出；定稿时可去掉。
+
+
+## 4. 稳定性回归与回滚（2026-12-21 02:18–02:23）
+
+- fix6 启动并完成内置画廊/编辑器验证后约 4–5 分钟，系统卡在桌面白图标、SpringBoard 不存在并反复重启。
+- 内核控制台：`MESA: error: flush_submit_list:157: submit failed: -6 (Device not configured)`；`annibalemetal[backboardd]: Mesa would not allocate … After a few dozen allocations in one boot this driver starts refusing outright`；随后 backboardd 大量 `a drawable's texture needs the compiler library`、`Failed to allocate [1206 x 2622] BGRA framebuffer`。
+- CrashReporter 新报告：`backboardd-2026-12-21-021947.ips` 在 `libannibaleair fd_submit_sp_destroy → fd_submit_del → cleanup_submit → fd_batch_flush → rwa_flush → -[AnnibaleMetalCommandBuffer commit]` 中 abort；`iconservicesagent-…-021955.ips` 在 `RenderBox RB::Device::make_index_buffer` precondition failure；`SpringBoard-…-022116.ips` `EXC_BAD_ACCESS` 于 `SUICOrbView _createSphereBuffer`；另有 mobileassetd 报告。
+- 处置：通过 loader `oem stop` → `fastboot flash boot_b` 回滚到原稳定镜像（SHA-256 `e6df0bef…`）→ `reboot`。回滚后 SpringBoard/backboardd/iconservicesagent 持续正常，无新崩溃报告，已唤醒解锁到桌面。
+- 结论：画廊加载修复思路部分有效，但当前 fix6 的 Metal 纹理用途放宽或新增守护进程的资源影响会耗尽 GPU 分配并拖垮图形服务；不能在每日使用镜像中保留。后续需把纹理用途修补限制到具体崩溃纹理/着色器组合，或单独隔离两个 launchd 任务的内存/GPU 影响；未验证前保持原稳定镜像。
