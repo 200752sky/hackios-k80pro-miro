@@ -57,20 +57,19 @@ K90（`annibale`）与 K80 Pro（`miro`）同为 SM8750 平台，Wi‑Fi 同为 
 |---|---|---|
 | ✅ | 系统与基础界面 | 已启动 iOS 26.6.2（23G90）到锁屏/桌面；设置与已安装 App 可进入使用 |
 | ✅ | 应用安装（TrollStore） | 预装 TrollStore，可打开并直接安装解密后的 `.ipa` / `.tipa`；已装汽水音乐、Audion 等 |
-| ✅ | Wi‑Fi | 2.4G + 5G 双扫描合并、5G 自动连接、重启自动重连、Wi‑Fi 关闭再打开恢复扫描 |
+| ✅ | Wi‑Fi | 2.4G + 5G 双扫描合并、5G 自动连接、重启自动重连、Wi‑Fi 关闭再打开恢复扫描；连接时扫描队列修复已应用，启动加入与扫描事件正常（排队压力未单独复现） |
 | 🟡 | 蓝牙与音频 | Brahma 固件下载、iOS bluetoothd/HCI、LE 扫描、开关重连可用；A2DP 路由已通，但 **115200 UART 带宽**导致音质仍刺耳（未解决） |
 | ✅ | 扬声器与音量 | 双扬声器外放、音量调节已实测好用（用户确认）；内置麦克风录音与触觉反馈尚未单独验收；蓝牙 A2DP 限制见上行 |
 | ✅ | 触摸与按键 | Focaltech FT3683G 多点触控可用（单指 / 双指 / 三指，slot 0–2 已实测）；按键与自动解锁沿用已有支持 |
-| 🟡 | 图形与显示 | 1440×3200 @120 Hz 硬件渲染、Metal、视频硬解可用；B 站缓存行流式 + 消闪约 47–56 fps；未做全量 3D 性能验收 |
+| 🟡 | 图形与显示 | 1440×3200 @120 Hz 硬件渲染、Metal、视频硬解可用；PiliPlus 主界面及视频播放（OpenGL ES 上下文）实测正常；B 站缓存行流式 + 消闪约 47–56 fps；未做全量 3D 性能验收 |
 | ✅ | 存储与 UFS | APFS root 可启动；UFS native（LUN 0–5）与 **Auto‑Hibern8** 已启用；loader 交还保护已补 `loader_return` reason 13；独立 `darwin_var` APFS 数据卷 + `darwin_nvram` 持久化；iOS 总空间已扩到 64 GiB |
 | ✅ | 双系统与启动菜单 | `boot_b` 持久化 `xnuloader dual02`（内置内核+ramdisk+rdimage），冷启动菜单可选 iOS / Android / Fastboot，无需电脑；Android 侧 KernelSU 模块一键切回 iOS；`userdata` 168G 与 Android 数据保留 |
 | 🟡 | 相机 | 后摄 Camera.app 原生 UI 与拍照可用；前摄预览/成片方向已修；前摄调色发灰偏绿、拍摄延迟与 Video 模式重载未解决 |
-| ✅ | 手电筒与亮度调节 | 候选 C 真机验收通过：控制中心手电按钮出现，AVFlashlight/内核 `/dev/annibale-torch` 点亮 500/1000 并可关闭；亮度范围 15–5460（最低/最高面板回读一致），重启后保留亮度（2248）。见 [docs/VALIDATION_20261221.md](docs/VALIDATION_20261221.md) |
+| ✅ | 亮度与手电筒 | 亮度范围 15–5460，最低/最高面板回读一致，重启后保留（2248）；控制中心手电按钮出现，AVFlashlight/内核 `/dev/annibale-torch` 点亮 500/1000 并可关闭；EDR `MinEDRScalingFactorLimit=1` 生效，打开应用无额外 1.2× 背光请求。见 [docs/VALIDATION_20261221.md](docs/VALIDATION_20261221.md) |
 | ✅ | 系统自带壁纸 | fix8 已通过真机与 8 分钟动态壁纸压力观察：恢复 `duetexpertd`/`mobileassetd`（后者仅开机一次）并仅对 IOSurface 导入渲染目标补 ShaderRead，画廊全部缩略图与 iOS 26 动态壁纸编辑器正常，无 GPU 耗尽/SpringBoard 崩溃循环。每次开机仍有一条 `mobileassetd` 安全个性化后台报告。见 [docs/WALLPAPER_BUILTIN_FIX_20261221.md](docs/WALLPAPER_BUILTIN_FIX_20261221.md) |
-| 🟡 | K90 v0.3.3 通用优化 | 候选 C 真机验证（[VALIDATION_20261221.md](docs/VALIDATION_20261221.md)）：EDR 配置生效、PiliPlus/GLES 播放通过、普通重启通过；电池 42/45 °C 未达阈值未实测、Wi-Fi 扫描压力未复现；照片墙纸编辑器可渲染但「添加」保存失败（待排查） |
-| ✅ | 内核与启动 | XNU 12377 可启动并正常重启回到 loader；boot‑defaults 机制已移植（miro 最小表仅 `ufs_native_auto_hibern8=2`） |
-| 🟡 | 电池与温控 | 降温 profile（`touch_poll_us=4000`、`fb_threads=2`、`cpufreq_mhz=2400`）降低待机 CPU 峰值；**充电时电池仍可到约 46 °C**；电池温度护栏、长时功耗/延迟未测 |
-| ✅ | K90 完整温控与满频对齐 | 内核 CPU 90/82/95 °C、GPU 90/85/95 °C 与 K90 v0.3.3 对齐；去掉 `cpufreq_mhz=2400`/旧 GPU 上限，SCMI 满表 3532/4320 MHz 实际可达，启动后压力窗口观测到两档满频与温度限档；空闲回落至约71/64/59 °C。GPU 最高1.1 GHz与高温触发尚未单独压测。见 [docs/K90_THERMAL_ALIGN_20261221.md](docs/K90_THERMAL_ALIGN_20261221.md) |
+| 🟡 | 照片墙纸 | 从相册选图进入设为墙纸编辑器后不再崩溃，约 15–20 秒可出预览；点「添加」仍报「无法保存墙纸，稍后再试」，重试出现空间场景模型下载失败，尚未完成上墙（待排查） |
+| ✅ | 内核与启动 | XNU 12377 可启动并正常重启回到 loader，普通重启卸载 `/dev` 修复已实测通过；boot‑defaults 机制已移植（miro 最小表仅 `ufs_native_auto_hibern8=2`） |
+| 🟡 | 电池与温控 | 降温 profile（`touch_poll_us=4000`、`fb_threads=2`）保留；CPU 90/82/95 °C、GPU 90/85/95 °C 对齐，去除了 `cpufreq_mhz=2400` 与旧 GPU 上限，SCMI 满表 3532/4320 MHz 实际可达；启动压力窗口观测到两档满频、温度限档，空闲回落约 71/64/59 °C；**充电时电池仍可到约 46 °C**，电池 42/45 °C 限频、GPU 最高 1.1 GHz 与 GPU 高温触发、长时功耗未单独实测。见 [docs/K90_THERMAL_ALIGN_20261221.md](docs/K90_THERMAL_ALIGN_20261221.md) |
 | ❌ | 暂未实现 / 未验证 | 蜂窝网络/5G、传感器、定位、隔空投送、屏幕镜像、CarPlay 等当前 miro 版本未做 |
 
 <!-- 版式参照支持状态截图；状态按 miro 实际验证结果填写，未照抄其他项目的能力。 -->
