@@ -6,17 +6,12 @@
 >
 > [中文版 README](README.md)
 
-## Quick adaptation prompt (copy to an AI coding assistant)
+## Let an AI agent guide the bring-up
 
-> To port this work to another device, or have an AI assistant reproduce the bring-up from this repository, copy the prompt below and fill in the `<...>` fields. To reproduce K80 Pro specifically, use `REDMI K80 Pro (miro / SM8750)` as the target device.
+If you use an AI coding assistant, send it this one line:
 
 ```text
-You are a senior ARM64 board bring-up / iOS kernel porting engineer. This workspace is a K80 Pro (`miro`, SM8750) port based on K90 (`annibale`); do not assume the target device is identical to K80.
-Target: <device/codename, SoC, bootloader and A/B, UFS/GPT>; peripherals: <panel, touch, Wi-Fi/BT>; legally available materials: <IPSW/firmware dumps/logs/build host>; minimum goal: <UEFI log/kernel/home screen/Wi-Fi/dual boot>.
-Read first: README, docs/CURRENT_STATUS_20261220.md, docs/J123_FACTS.md, docs/K90-MIGRATION-ASSESSMENT.md, docs/MIGRATION_PLAN.md, docs/UEFI_BRINGUP_L0.md and the latest patches-local/.
-Rules: (1) evidence first—classify verified/inferred/unknown and cite sources; never guess registers, pins or partitions; (2) one minimal single-variable change at a time with rollback; back up read-only and verify byte counts before flashing or writing GPT/UFS/partitions; (3) archive source, patches and docs only—no OS images, firmware, Apple binaries, keys, absolute host paths or local project filenames; (4) stop and list risks/alternatives before uncertain destructive operations.
-Work by milestone: M0 read-only hardware profile and diff vs K80 → M1 boot chain, display and logs → M2 kernel CPU/SMP/GIC/timer/watchdog/UART/framebuffer/touch → M3 UFS/APFS/NVRAM and persistence → M4 userland/GPU/Wi-Fi/BT/audio → M5 dual boot and capacity (see `scripts/apfs_grow.py`) → M6 docs and wrap-up. Report changed files, verification, real evidence, open issues and rollback at each step.
-First round: output only your understanding of the repo/materials, missing information, risks and M0 plan; do not change code. Every later claim must cite logs or hashes.
+Read README.md and docs/CURRENT_STATUS_20261220.md in https://github.com/fangliyan473-svg/hackios-redmi-k80Pro-miro first; ask me for the target device, host OS, legally available materials and minimum goal, inspect the device read-only, remind me to back up, then guide me through the repository milestones; wait for my confirmation before every partition or flash write.
 ```
 
 ## 1. Goal and approach

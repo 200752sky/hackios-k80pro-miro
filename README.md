@@ -6,17 +6,12 @@
 >
 > [English README](README.en.md) / 英文版 README
 
-## 快速适配提示词（复制给 AI 编程助手）
+## 让 AI Agent 引导体验
 
-> 想把这套经验快速迁到另一台机器，或让 AI 助手按本仓库流程带你复现时，直接复制下面的提示词并补全开头的 `<...>`。若目标就是复现 K80 Pro，可将设备填为 `REDMI K80 Pro (miro / SM8750)`。
+如果习惯使用 AI 编程助手，可直接把下面这段话发给它：
 
 ```text
-你是 ARM64 板级 bring-up / iOS 内核移植工程师。工作区是 K80 Pro（`miro`，SM8750）移植记录，基于 K90（`annibale`）；不要假设目标设备与 K80 相同。
-目标：<机型/代号、SoC、引导与 A/B、UFS/GPT>；外设：<屏、触摸、Wi-Fi/BT>；已有合法材料：<IPSW/固件转储/日志/构建环境>；最小目标：<UEFI 日志/内核/桌面/Wi-Fi/双系统>。
-先读 README、docs/CURRENT_STATUS_20261220.md、docs/J123_FACTS.md、docs/K90-MIGRATION-ASSESSMENT.md、docs/MIGRATION_PLAN.md、docs/UEFI_BRINGUP_L0.md 与最新 patches-local/。
-规则：① 证据优先，区分已验证/推断/未知并引用来源，不猜寄存器、引脚或分区；② 每次只做一个最小单变量改动并给回滚，写 GPT/UFS/分区或刷机前只读备份并校验字节数；③ 仓库只存源码/补丁/文档，不提交镜像、固件、Apple 二进制、密钥、绝对本机路径或本地项目文件名；④ 不确定的破坏性操作先停下列风险与替代方案。
-按里程碑推进：M0 只读硬件画像与 K80 差异 → M1 启动链、显示与日志 → M2 内核 CPU/SMP/GIC/timer/watchdog/UART/帧缓冲/触摸 → M3 UFS/APFS/NVRAM 与数据持久化 → M4 用户态/GPU/Wi-Fi/BT/音频 → M5 双系统与容量（参考 `scripts/apfs_grow.py`）→ M6 文档与收尾。每步报告改动、验证方法、实测证据、未解决项和回滚。
-第一轮只输出对仓库与材料的理解、缺失信息、风险和 M0 计划，不改代码；之后每个结论都要有日志或哈希证据。
+请先阅读 https://github.com/fangliyan473-svg/hackios-redmi-k80Pro-miro 中的 README.md 和 docs/CURRENT_STATUS_20261220.md，先向我确认目标机型、电脑系统、已有合法材料和最小目标，只读检查设备并提醒备份后，再按仓库里程碑引导我推进；每次分区或刷机写入前先等我确认。
 ```
 
 ## 1. 目标与思路
