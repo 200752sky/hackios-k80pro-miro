@@ -59,6 +59,7 @@ K90 (`annibale`) and K80 Pro (`miro`) share SM8750, and their Wi-Fi is in the sa
 | ✅ | App installation (TrollStore) | TrollStore is preinstalled and installs decrypted `.ipa` / `.tipa` packages; apps installed and used |
 | ✅ | Wi-Fi | 2.4 GHz + 5 GHz dual scan merge, automatic 5 GHz association and reconnect after reboot; recovers scanning after Wi-Fi off/on |
 | 🟡 | Bluetooth and audio | Brahma firmware download, iOS bluetoothd/HCI, LE scan, reconnect work; A2DP routing works, but **115200 UART bandwidth** still makes audio harsh (unresolved) |
+| ✅ | Speaker and volume | Dual-speaker playback and volume control verified working by the user; built-in microphone recording and haptics are not separately verified yet; see the row above for Bluetooth A2DP limits |
 | ✅ | Touch and buttons | Focaltech FT3683G multitouch works (1/2/3 fingers, slots 0-2 verified); buttons and auto-unlock reuse existing support |
 | 🟡 | Graphics and display | 1440x3200 @120 Hz hardware rendering, Metal and hardware video decode work; Bilibili cached-stream + frame-pacing fix gives about 47-56 fps; no full 3D performance acceptance yet |
 | ✅ | Storage and UFS | APFS root boots; UFS native (LUN 0-5) and **Auto-Hibern8** enabled; loader-return protection adds `loader_return` reason 13; independent `darwin_var` APFS data volume + persistent `darwin_nvram`; iOS expanded to 64 GiB |

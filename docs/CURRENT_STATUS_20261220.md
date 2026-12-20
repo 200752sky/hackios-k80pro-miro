@@ -105,6 +105,13 @@ dd if=/dev/block/sda of=/dev/block/sda bs=1M skip=233779 seek=201010 count=16352
 - 前摄调色：从 Android `/odm/lib64/camera/` 提取原厂 `com.qti.tuned.miro_sunny_ov20b40_front_i.bin` 与 sensormodule，经 `camtuning.py` 生成真实 CCM/LSC/.isp；并在 `camera_device_worker.inc` 修复前摄曝光元数据为 0 导致 `lux_index()` NaN、`isp_tune()` 从未执行的问题。
 - **当前限制**：前摄白平衡在偏绿/偏紫间难以用单组 AWB 参考线同时兼顾中间调与高光（混合光源），LSC 全图网格与 mode4 窗口不匹配故暂时关闭；前摄仍发灰偏绿，拍摄延迟（StillImage 渲染 300–480 ms + 软件 HEVC 编码）未解决；切 Video 模式仍可能触发 backboardd synchronize timeout 重载。前摄发灰偏绿相关实验改动未作为稳定基线发布。
 
+## 3.1 用户现场确认（补充）
+
+- **双扬声器外放**：已验证好用。
+- **音量调节**：已验证好用。
+- 尚未单独确认：内置麦克风录音、触觉反馈/马达。
+- 蓝牙 A2DP 音频仍受 115200 UART 带宽与 AirPods 音量不可调限制，不因外放验证而视为已解决。
+
 ## 4. 已知未解决
 
 - 前摄颜色发灰偏绿、前摄拍摄延迟、Video 模式重载（前摄调色实验版未定稿）。

@@ -59,6 +59,7 @@ K90（`annibale`）与 K80 Pro（`miro`）同为 SM8750 平台，Wi‑Fi 同为 
 | ✅ | 应用安装（TrollStore） | 预装 TrollStore，可打开并直接安装解密后的 `.ipa` / `.tipa`；已装汽水音乐、Audion 等 |
 | ✅ | Wi‑Fi | 2.4G + 5G 双扫描合并、5G 自动连接、重启自动重连、Wi‑Fi 关闭再打开恢复扫描 |
 | 🟡 | 蓝牙与音频 | Brahma 固件下载、iOS bluetoothd/HCI、LE 扫描、开关重连可用；A2DP 路由已通，但 **115200 UART 带宽**导致音质仍刺耳（未解决） |
+| ✅ | 扬声器与音量 | 双扬声器外放、音量调节已实测好用（用户确认）；内置麦克风录音与触觉反馈尚未单独验收；蓝牙 A2DP 限制见上行 |
 | ✅ | 触摸与按键 | Focaltech FT3683G 多点触控可用（单指 / 双指 / 三指，slot 0–2 已实测）；按键与自动解锁沿用已有支持 |
 | 🟡 | 图形与显示 | 1440×3200 @120 Hz 硬件渲染、Metal、视频硬解可用；B 站缓存行流式 + 消闪约 47–56 fps；未做全量 3D 性能验收 |
 | ✅ | 存储与 UFS | APFS root 可启动；UFS native（LUN 0–5）与 **Auto‑Hibern8** 已启用；loader 交还保护已补 `loader_return` reason 13；独立 `darwin_var` APFS 数据卷 + `darwin_nvram` 持久化；iOS 总空间已扩到 64 GiB |
