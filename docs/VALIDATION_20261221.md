@@ -1,5 +1,7 @@
 # 上机验证记录 2026-12-21 — K90 通用优化候选 C（含手电/亮度候选 B）
 
+> 2026-12-21 后续：已基于候选 C 制作修复版 fix6（Metal 纹理用途 + 恢复 duetexpertd/mobileassetd），设备当前运行 fix6；系统内置壁纸画廊已通过，见 [WALLPAPER_BUILTIN_FIX_20261221.md](WALLPAPER_BUILTIN_FIX_20261221.md)。
+
 真机为 REDMI K80 Pro，已通过 `fastboot flash boot_b` 刷入候选 C（96 MiB 候选 boot 镜像，内核 SHA-256 `666d25b8…`，root `1c8a17c9…`），完成一组交互测试；当前设备仍运行候选 C。原回滚镜像 SHA-256 `e6df0bef…`。
 
 ## 结果总览

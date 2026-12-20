@@ -1,0 +1,45 @@
+--- annibalemetal_device.inc.before-shaderread	2026-12-20 09:25:37
++++ annibalemetal_device.inc	2026-12-20 09:25:38
+@@ -760,6 +760,20 @@
+ 		.sample_count = (unsigned)[descriptor sampleCount],
+ 		.usage = (unsigned)[descriptor usage],
+ 	};
++	/* CoreAnimation and PosterBoard sample colour render targets whose descriptor omits
++	 * MTLTextureUsageShaderRead. Metal's hardware allows that; AIR validates the bit.
++	 * Admit the sampling use for ordinary colour formats. */
++	{
++		static unsigned said;
++		if (said < 40) {
++			said++;
++			rw_print("texture descriptor: fmt %u %ux%u levels %u samples %u usage %#lx\n",
++			    shape.pixel_format, shape.width, shape.height, shape.mip_levels,
++			    shape.sample_count, (unsigned long)shape.usage);
++		}
++	}
++	if ((shape.usage & MTLTextureUsageRenderTarget) && shape.pixel_format < 250)
++		shape.usage |= MTLTextureUsageShaderRead;
+ 	struct rwa_texture_shape made = shape;   /* rw_one_sample */
+ 
+ 	if (rw_one_sample() && made.sample_count > 1) {
+--- annibalemetal_texture.inc.before-shaderread	2026-12-20 09:25:37
++++ annibalemetal_texture.inc	2026-12-20 09:25:39
+@@ -572,6 +572,8 @@
+ 	shape.mip_levels = (unsigned)[descriptor mipmapLevelCount];
+ 	shape.sample_count = (unsigned)[descriptor sampleCount];
+ 	shape.usage = (unsigned)[descriptor usage];
++	if ((shape.usage & MTLTextureUsageRenderTarget) && shape.pixel_format < 250)
++		shape.usage |= MTLTextureUsageShaderRead;
+ 	static unsigned said;
+ 	if (said < 48)
+ 		rw_print("texture over buffer %u: format %u %ux%u, %lu bytes a row at offset %lu\n",
+@@ -763,6 +765,8 @@
+ 	shape.mip_levels = (unsigned)[d mipmapLevelCount];
+ 	shape.sample_count = (unsigned)[d sampleCount];
+ 	shape.usage = (unsigned)[d usage];
++	if ((shape.usage & MTLTextureUsageRenderTarget) && shape.pixel_format < 250)
++		shape.usage |= MTLTextureUsageShaderRead;
+ 	if (shape.pixel_format == 500 || shape.pixel_format == 505)
+ 		return rw_combined_yuv(self, d, s, p, &shape);
+ 	if (shape.pixel_format == 540 || shape.pixel_format == 542 || shape.pixel_format == 543 ||
+
+WSM_RC=0

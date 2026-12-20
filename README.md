@@ -66,6 +66,7 @@ K90（`annibale`）与 K80 Pro（`miro`）同为 SM8750 平台，Wi‑Fi 同为 
 | ✅ | 双系统与启动菜单 | `boot_b` 持久化 `xnuloader dual02`（内置内核+ramdisk+rdimage），冷启动菜单可选 iOS / Android / Fastboot，无需电脑；Android 侧 KernelSU 模块一键切回 iOS；`userdata` 168G 与 Android 数据保留 |
 | 🟡 | 相机 | 后摄 Camera.app 原生 UI 与拍照可用；前摄预览/成片方向已修；前摄调色发灰偏绿、拍摄延迟与 Video 模式重载未解决 |
 | ✅ | 手电筒与亮度调节 | 候选 C 真机验收通过：控制中心手电按钮出现，AVFlashlight/内核 `/dev/annibale-torch` 点亮 500/1000 并可关闭；亮度范围 15–5460（最低/最高面板回读一致），重启后保留亮度（2248）。见 [docs/VALIDATION_20261221.md](docs/VALIDATION_20261221.md) |
+| ✅ | 系统自带壁纸 | 已修复并真机通过：恢复 launchd 缓存缺失的 `com.apple.duetexpertd` 与 `com.apple.mobileassetd` 任务，修补 Metal 渲染目标纹理的 ShaderRead 用途；内置壁纸画廊全部缩略图加载，iOS 26 动态壁纸编辑器正常预览。见 [docs/WALLPAPER_BUILTIN_FIX_20261221.md](docs/WALLPAPER_BUILTIN_FIX_20261221.md) |
 | 🟡 | K90 v0.3.3 通用优化 | 候选 C 真机验证（[VALIDATION_20261221.md](docs/VALIDATION_20261221.md)）：EDR 配置生效、PiliPlus/GLES 播放通过、普通重启通过；电池 42/45 °C 未达阈值未实测、Wi-Fi 扫描压力未复现；照片墙纸编辑器可渲染但「添加」保存失败（待排查） |
 | ✅ | 内核与启动 | XNU 12377 可启动并正常重启回到 loader；boot‑defaults 机制已移植（miro 最小表仅 `ufs_native_auto_hibern8=2`） |
 | 🟡 | 电池与温控 | 降温 profile（`touch_poll_us=4000`、`fb_threads=2`、`cpufreq_mhz=2400`）降低待机 CPU 峰值；**充电时电池仍可到约 46 °C**；电池温度护栏、长时功耗/延迟未测 |
@@ -102,6 +103,7 @@ K90（`annibale`）与 K80 Pro（`miro`）同为 SM8750 平台，Wi‑Fi 同为 
 | `docs/PREP_TORCH_BACKLIGHT_20261220.md`、`patches-local/current-20261220/torch-backlight/` | 手电筒与亮度调节的离线准备说明、K80 校准补丁源码（待上机验证） |
 | `docs/PREP_K90OPT_20261220.md`、`patches-local/current-20261220/k90opt/` | K90 v0.3.3 六项通用优化离线准备说明与 K80 实际改动补丁（待上机验证） |
 | `docs/VALIDATION_20261221.md` | 候选 C 真机验收记录：通过项、未见阈值/压力项及壁纸保存失败证据 |
+| `docs/WALLPAPER_BUILTIN_FIX_20261221.md`、`patches-local/current-20261221/wallpaper-fix/` | 系统内置壁纸加载失败的两个根因、修复与真机验证，以及 K80 Metal 纹理用途补丁 |
 | `docs/CURRENT_STATUS_20261216.md` | 已修复功能总表、关键修复、日志证据、限制与当前基线 |
 | `scripts/apfs_grow.py`、`scripts/make_boot_dual.py` | 离线 APFS 容器扩容补丁生成器、独立启动镜像合成脚本 |
 | `scripts/dualboot_ios_switch/`、`patches-local/current-20261220/` | KernelSU Android→iOS Action 与 K80 xnuloader 持久化/槽识别源码 |
