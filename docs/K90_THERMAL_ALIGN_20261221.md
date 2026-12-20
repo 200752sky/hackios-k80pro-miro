@@ -39,3 +39,8 @@
 - 温控实际动作：domain 0 峰值传感器约 91.9–92.6 °C，domain 1 峰值约 96.9–103.1 °C，日志出现 `domain 0/1 hot ticks` 及 `by temperature` 限档记录（domain 1 在窗口中有 9→37→66→15 次到限），符合 90/82/95 °C 策略；GPU 温度 47–69 °C 未触发 90/85/95 °C 档。
 - 空闲冷却：启动活动结束后约 90 s，`cluster 0 71.1 C, cluster 1 64.1 C, GPU 59.2 C`；核心进程 SpringBoard/backboardd/duetexpertd 持续运行，无 panic、无 SMMU fault、无 GPU BO 分配/提交失败、无新核心崩溃。后台仍只有 fix8 已知的每次开机一条 mobileassetd 报告。
 - 尚未做：长时间高负载压力/Geekbench；GPU 最高 1100 MHz 未在空闲冒烟中观测到（空闲/突发仅见160–607 MHz，`adreno8_speed=14` 已允许该表最高档），GPU 90/85/95 °C 触发也尚未通过真实高温验证。CPU 90/82/95 °C 动作已由启动后高负载窗口实际触发。
+
+
+## ⚠ 后续稳定性回退（2026-12-21 04:24）
+
+fix8 + k90full 连续使用约 39 分钟后 GPU BO 分配耗尽：`fd bo new failed` 1536 次、`Mesa would not allocate` 280 次、`submit failed -6`，backboardd ABA（崩溃报告 042447）后无法重新打开 GPU，SpringBoard 循环重启，系统卡在照片墙纸编辑器/App 切换界面。8 分钟压力观察不足以证明长期稳定；该组合不能作为日常镜像。已回滚原稳定镜像并正常启动。

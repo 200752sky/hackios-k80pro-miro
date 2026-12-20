@@ -71,3 +71,8 @@
 - root APFS：SHA-256 `96eee23934d2f88302d75c44ed4b70dd0225bdff461517ad0d827b6ef51f736c`，25,165,824 B。
 - standalone payload：SHA-256 `2d6c492059eeec59ffc0631248dfc922b442369ef94d7f691bcf8808117d5244`，55,836,464 B。
 - 原稳定回滚镜像 `e6df0bef…` 未改动；若 fix8 在更长使用中出现异常，可回滚。
+
+
+## ⚠ 后续稳定性回退（2026-12-21 04:24）
+
+fix8 + k90full 连续使用约 39 分钟后 GPU BO 分配耗尽：`fd bo new failed` 1536 次、`Mesa would not allocate` 280 次、`submit failed -6`，backboardd ABA（崩溃报告 042447）后无法重新打开 GPU，SpringBoard 循环重启，系统卡在照片墙纸编辑器/App 切换界面。8 分钟压力观察不足以证明长期稳定；该组合不能作为日常镜像。已回滚原稳定镜像并正常启动。
