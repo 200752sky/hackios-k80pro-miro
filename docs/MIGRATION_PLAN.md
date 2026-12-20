@@ -30,15 +30,15 @@
 
 | 产物 | 内容 | 来源 |
 |---|---|---|
-| `extract_miro_hw.py` | 一键提取脚本（只读本地源码，不碰手机） | — |
-| `miro_hw_profile.json` | 结构化硬件事实（板级/显示/触摸/Wi‑Fi/复用清单/仅 miro 项） | dts、PaganiPeripherals.h、PaganiPanel.cpp、PaganiInput.cpp、WifiBringup.cpp、MiroMhi |
-| `assets/` | 9 份待移植源码/DTS 副本（miro.dts、PaganiPeripherals.h、PaganiPanel.cpp、PaganiInput.cpp、NativeLegacyDisplay.cpp、miro_mhi_private.h、miro_glue.c、WifiBringup.cpp、issued-miro.dts） | 上述文件 |
+| `硬件信息提取脚本` | 一键提取脚本（只读本地源码，不碰手机） | — |
+| `硬件画像 JSON` | 结构化硬件事实（板级/显示/触摸/Wi‑Fi/复用清单/仅 miro 项） | dts、PaganiPeripherals.h、PaganiPanel.cpp、PaganiInput.cpp、WifiBringup.cpp、MiroMhi |
+| `assets/` | 9 份待移植源码/DTS 副本（板级 DTS、PaganiPeripherals.h、PaganiPanel.cpp、PaganiInput.cpp、NativeLegacyDisplay.cpp、miro_mhi_private.h、miro_glue.c、WifiBringup.cpp、板级 DTS） | 上述文件 |
 | `EXTRACT.md` | 每项提取的命令、校验值、K90 树落点 | 本文配套 |
 
-### 1.1 已提取的关键事实（可直接查 `miro_hw_profile.json`）
+### 1.1 已提取的关键事实（可直接查 `硬件画像 JSON`）
 
 **显示**
-- 面板时序（`miro.dts panel-120hz`）：1440×3200@120，hfp 20 / hbp 20 / hsw 4，vfp 20 / vbp 18 / vsw 2。
+- 面板时序（`板级 DTS panel-120hz`）：1440×3200@120，hfp 20 / hbp 20 / hsw 4，vfp 20 / vbp 18 / vsw 2。
 - MDP `0xae00000`，DISPCC `0xaf00000`，DSI 控制器窗口 `0xae94000`（+0x1000；PaganiPanel 实际读写该窗口）。
 - splash/GOP 帧缓冲：`0xfc800000`，大小 `0x2b00000`（与 K90 `splash_region` 同址同大小）。
 - GOP 几何：`sheng-fb-geometry=1440x3200`、`sheng-fb-pitch=5760`、`sheng-vsync=120`（当前 iOS 17 走 legacy GOP 路径）。
@@ -69,7 +69,7 @@
 - 结论资产：MHI/PCIe 上电顺序、BAR0/窗口规则、WMI 信用/事件环、RDDM 240 字节表、`pcie_*` 系列等价判定。
 
 ### 2.2 目标（K90 树）
-- 编译：`hackios-xnu-kernel/tools/mk-ath12k.sh`（Linux 7.0.14 ath12k + wifi7/ 共 33 个文件；不编 pci.c/mhi.c → 用 `wifi/lx/ath12k/lx_pci.c` 顶替）。
+- 编译：`tools/mk-ath12k.sh`（Linux 7.0.14 ath12k + wifi7/ 共 33 个文件；不编 pci.c/mhi.c → 用 `wifi/lx/ath12k/lx_pci.c` 顶替）。
 - 胶水：`wifi/lx/ath12k/lx_pci.c`（读硬件版本、WCN 参数表、建 CE/DP 环、BAR0 窗口访问、1 ms 轮询）、`lx_mac80211.c`（wiphy work/queue stopped）、`wifi/lx/src/lx_80211.c`/`lx_join.c`（radio/扫描/加入/密钥）。
 - 契约：`xnu/files/bsd/dev/annibale_apple80211.c`（iOS 26 的 SCAN_REQ 5528/SCAN_RESULT 2272/ASSOCIATE 908 布局；`wifi_station=1`）。
 - 启动参数：`pcie=10 pcie_power=1 pcie_sleep_clock=board pcie_bdf=bd_p11.elf pcie_smps_hpm=1 pcie_bt_en=1 pcie_aop_pdc=1 pcie_rddm=1 wifi_mlo=1 wifi_mac=<本机> wifi_station=1`。
@@ -143,15 +143,15 @@
 | 8 | 桌面/应用验收 + 回退演练 | 可用 iOS 26 + 一键回 Android | 2–3 天 |
 
 ## 7. 下一步（本轮之后立即做）
-1. 跑 `python3 _wifi/ios26/extract_miro_hw.py`（已可重复执行）确认产物；把 `miro_hw_profile.json` 作为后续补丁的唯一事实来源。
+1. 跑 `python3 硬件信息提取脚本`（已可重复执行）确认产物；把 `硬件画像 JSON` 作为后续补丁的唯一事实来源。
 2. 执行 J1/J2/J3：从本机 `modem_a`/`vendor_boot_a`/`dtbo_a` 备份取固件与 DTB（只读）。
 3. 初始化 K90 三个子模块（`git submodule update --init --recursive`）并确认本地能跑 `tools/mk-ath12k.sh`。
 4. 在 `UniXNU/profiles/os/` 新建 iOS 26 profile 骨架与 `devices.toml` 的 miro-ios26 条目（先只加配置，不改构建脚本）。
-## 8. J1/J2/J3 判定结果（2026-12-01 实测，详见 G:/ios26/J123_FACTS.md）
+## 8. J1/J2/J3 判定结果（2026-12-01 实测，详见 <本机路径>）
 - J1：miro 的 WCN 是 **peach（17cb:110e）**，K90 是 kiwi（1107）；本地 ath12k 端口已按 **QCC2072** 家族探测（window reg 0x3278），
   固件在 `/vendor/firmware_mnt/image/peach/`（`amss20.bin`、`bd_p81.elf`、`bdwlan.e01…`）。→ ath12k 可复用，改 device id/window/固件名/BDF。
-- J2：soc_id 618（Sun v2），已用 `fdtoverlay` 生成 `miro-merged.dtb/dts`（base = Sun v2 SoC + Miro overlay），overlay 含 `qcom,cnss-peach`、`focaltech_ts@0`、`o11u` 面板节点。
+- J2：soc_id 618（Sun v2），已用 `fdtoverlay` 生成 `合并后的 DTB/dts`（base = Sun v2 SoC + Miro overlay），overlay 含 `qcom,cnss-peach`、`focaltech_ts@0`、`o11u` 面板节点。
 - J3：面板 = Novatek **o11u 42 02 0b**（cmd+DSC，1440×3200，120/90/60Hz，reset GPIO98/ESD GPIO87，panel-id O11U），
-  已生成 `miro-panel-120hz.xml`；触摸 = Focaltech **FT3683**（SPI a88000，IRQ162/RST161，1440×3200，rx18/tx40），固件/ini 已拉取。
+  已生成 `120Hz 面板 XML`；触摸 = Focaltech **FT3683**（SPI a88000，IRQ162/RST161，1440×3200，rx18/tx40），固件/ini 已拉取。
 - K90 树已就绪：子模块 `hackios-xnu-kernel`/`hackios-xnu-userland`/`TrollStore` 已 init；`tools/dts2panelxml.py` 可用。
 - unixnu 骨架已建：`profiles/os/ios-26.6.2-23G90` + `devices.toml` 的 `miro-ios26` 条目；iOS 17 profile 哈希校验未变。

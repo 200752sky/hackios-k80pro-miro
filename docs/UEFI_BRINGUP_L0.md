@@ -24,7 +24,7 @@
 1. **核对 miro 的真实内存映射**：从 Android 只读取 `/proc/iomem`（含 XBL/uefi 保留区）与 `/proc/device-tree/reserved-memory`，确认 FD 装载区（当前假设 0xA7100000+0x300000）与 XNU_Payload（0xF0000000）是否与 miro XBL 一致。
 2. 若 FD_BASE/大小不对：改 `miroPkg/miro.dsc`、`MemoryMapLib.c`、`Resources/Configs/miro.toml`、`common/devices/miro.conf` 四处后重测。
 3. **串口**：miro GENI UART（115200 8n1）接 USB-serial 可看到 UEFI 早期挂起点，是最快的定位手段。
-4. 对照实验：用 K90 annibale FD + K90 DTB 在 miro 上 fastboot boot（已备 `handoff-loader-annibale.img`），确认 miro 硬件上 UEFI 核心是否根本可跑。
+4. 对照实验：用 K90 annibale FD + K90 DTB 在 miro 上 fastboot boot（已备 `loader-test-annibale.img`），确认 miro 硬件上 UEFI 核心是否根本可跑。
 5. 若内存映射也一致：检查 PEI 阶段（FvUtilsDxe/DDRInfoDxe/PlatformInfoDxe 等 miro 未匹配/替换的组件）以及 `PackagesPath` 中 `Binaries/miro` 的 XBLCore（唯一保留 dodge 的核心驱动）。
 
 ## 恢复
@@ -32,23 +32,23 @@
 ## 2026-12-01 21:1x 追加：对照实验与诊断桩
 
 ### 对照实验（K90 原厂 annibale FD + K90 DTB）
-- boot `handoff-loader-annibale.img`：LK 7 s 后交棒，**45 s 内无 USB 枚举、黑屏**。
+- boot `loader-test-annibale.img`：LK 7 s 后交棒，**45 s 内无 USB 枚举、黑屏**。
 - 结论：**K90 已知能用的 UEFI 包在 miro 上同样起不来** → 问题不在我们的 miroPkg 驱动/面板，而在更底层（BootShim/UEFI 早期，或镜像装载格式）。
 
-### 诊断桩（stub-diag.img）
+### 诊断桩镜像
 - 内容：48 字节 ARM64 代码（PSCI SYSTEM_RESET；若复位返回则把 splash 帧缓冲涂绿并自旋）+ miro DTB，按与 handoff 镜像相同的 mkbootimg 参数打包。
 - 判据：
   - 启动后设备**自动回到 Android**（adb 重新出现）→ LK 交棒与镜像执行正常 → 问题锁定在 BootShim/UEFI 早期（内存映射/FD_BASE/PEI）；
   - 依旧黑屏挂住 → **镜像装载/入口格式**问题（LK gzip 解压/地址），需要先修镜像格式。
-- 产物：`G:\ios26\stub\stub.img`（962560 B），已复制到 `fbstock/stub-diag.img`。
+- 产物：`本机路径`（962560 B），已复制到 `本机副本中的诊断 stub 镜像`。
 
 ### 待执行
 - 设备恢复 Android 后立即 boot stub 测试；结果决定下一步方向（修镜像格式 vs 修 UEFI 早期/内存映射）。
 - 并行建议：准备 UART 探针（miro GENI UART，115200 8n1）以直接看 UEFI 早期日志。
 
-## 2026-12-01 21:4x 追加：boot26.img 解剖 + 进度色驱动
+## 2026-12-01 21:4x 追加：boot-test.img 解剖 + 进度色驱动
 
-### boot26.img 结构（用户半成品）
+### boot-test.img 结构（用户半成品）
 - v4 Android boot image（header_version=4，page 4096），kernel 段 = gzip(BootShim 176B + UEFI FD 3MB + FAT32 ESP 160MB)，尾部附加 miro 小 DTB（model "REDMI K80 Pro" / "xiaomi,miro" / "qcom,sm8750"）。
 - ESP 内容：
   - `/EFI/UniXNU/unixnu.toml`（启动菜单配置，entry xnu -> Payloads/kernel.macho，initrd=scratch-data.img，args 含 pagani-panel/pagani-touch/offline-mobile-graphics 等）
@@ -62,9 +62,9 @@
 ### 我们在自己 miro FV 上做的“进度色”实验
 - 新驱动 `Platforms/Xiaomi/miroPkg/Drivers/MiroProgressDxe`：GOP 就绪时整屏 **红**，ReadyToBoot 事件 **绿**，ExitBootServices 事件 **蓝**；depex 依赖 GOP。
 - 同时把 miroPkg 切回 `USE_CUSTOM_DISPLAY_DRIVER=1`（使用 miro 原厂 DisplayDxe + 我们的 1440x3200 面板 XML）。
-- 构建成功（50 images verified），产物 `handoff-loader-miro6.img`（2,379,776 B）；真机 fastboot boot 后 **38 秒自动回到 Android**（此前无进度驱动时 74~76 秒），说明镜像在更早阶段就复位——待用户观察屏幕是否出现红/绿/蓝。
+- 构建成功（50 images verified），产物 `loader-test-miro6.img`（2,379,776 B）；真机 fastboot boot 后 **38 秒自动回到 Android**（此前无进度驱动时 74~76 秒），说明镜像在更早阶段就复位——待用户观察屏幕是否出现红/绿/蓝。
 
-### 下一步（boot26-fixed.img 手术方案）
-1. 以 boot26.img 为基础重建 FD：把 miro 原厂 DXE（DisplayDxe 必备、USB/PHY/时钟等 110 个）替换进 FV；补充我们生成的 1440x3200 面板 XML 与进度色驱动。
-2. 保留原 ESP（unixnu.toml/kernel.macho/adt/scratch-data.img）与 BootShim/DTB 布局，重新 gzip 封包为 boot26-fixed.img。
+### 下一步（boot-test-fixed.img 手术方案）
+1. 以 boot-test.img 为基础重建 FD：把 miro 原厂 DXE（DisplayDxe 必备、USB/PHY/时钟等 110 个）替换进 FV；补充我们生成的 1440x3200 面板 XML 与进度色驱动。
+2. 保留原 ESP（unixnu.toml/kernel.macho/adt/scratch-data.img）与 BootShim/DTB 布局，重新 gzip 封包为 boot-test-fixed.img。
 3. 上机盲测：看是否出现颜色进度（红→绿→蓝）以及 USB 是否枚举。

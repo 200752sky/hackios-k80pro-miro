@@ -87,7 +87,7 @@ adb push f2fs-resize /data/local/tmp/ && su 0 /data/local/tmp/f2fs-resize /data 
 dd if=/dev/block/sda of=/dev/block/sda bs=1M skip=217395 seek=184626 count=16384
 # 3) 把旧 darwin_var (LBA 59847424 len 4186112) 搬到 51458560
 dd if=/dev/block/sda of=/dev/block/sda bs=1M skip=233779 seek=201010 count=16352
-# 4) 在新 darwin_var 清零 1180 块元数据区并写入 apfs_grow 补丁（见 apply_apfs.sh）
+# 4) 在新 darwin_var 清零 1180 块元数据区并写入 apfs_grow 补丁（按设备侧应用步骤写入补丁块）
 # 5) 写回新 GPT primary+backup（userdata/darwin/darwin_var 条目）并 sync
 # 6) reboot -> Android 168G；KSU Action -> iOS 64G
 ```
@@ -98,7 +98,7 @@ dd if=/dev/block/sda of=/dev/block/sda bs=1M skip=233779 seek=201010 count=16352
 ## 3. 相机 bring-up（2026-12-19~20，部分完成）
 
 - 后摄 Camera.app 原生 UI 可用（替换容器 `C3037B7E...` 与 `57C900C4...` 的 `Camera.app/Camera` 为 `/annibale/Applications/Camera.app/Camera` 100,704 B 版本），后摄拍照正常。
-- 前摄 180° 方向：修改 `libannibale-media.dylib` 的 `camera_device_stream.inc`：
+- 前摄 180° 方向：修改 media 注入库的 `camera_device_stream.inc`：
   - 预览仍用 sensor 原生帧（Camera.app 自己会镜像/转正）；
   - 仅 `StillImage` 输出保留 180° 旋转（`isp.turned`）。
   - 实测：预览方向正常、成片方向正常。

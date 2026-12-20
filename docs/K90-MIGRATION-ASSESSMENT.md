@@ -23,7 +23,7 @@
 
 ### Phase B：引导与 md0 根（1–2 天）
 - 构建最小 4 MiB 引导卷（可先用自写最小 stage0：挂 md1 / 打印 / 挂 APFS 只读验证，不依赖完整 K90 用户态）；
-- 扩展 DarwinBoot/shim：把 ESP 里的 `bootvolume.img`、`aux.img` 作为 `RAMDisk`/`RAMDisk1` 写进 ADT memory-map，启动参数加 `rootdev=md0 ufs=2 ufs_native=1 root_apfs=ufs_darwin`；
+- 扩展 DarwinBoot/shim：把 ESP 里的 `启动卷镜像`、`aux 卷镜像` 作为 `RAMDisk`/`RAMDisk1` 写进 ADT memory-map，启动参数加 `rootdev=md0 ufs=2 ufs_native=1 root_apfs=ufs_darwin`；
 - 目标：内核以 md0 为根启动、执行 stage0、屏幕/串口能看到日志。
 
 ### Phase C：APFS 系统卷只读挂载 + 切根（2–4 天）
@@ -55,12 +55,12 @@
 ### 重大发现：K90 仓库里已有 miro 平台支持（上一轮工作留下）
 - `hackios-xnu-kernel/common/devices/miro.conf` + `miro.platform.c`（设备 profile：UEFI_TARGET=miro、DTB、FB_BASE=0xFC800000、PAYLOAD_BASE=0xF0000000 等）；
 - `xnuloader/platform_private.h` 已含 `platform_miro`（GIC 0x16000000/0x16080000，与 annibale 同构）；
-- `hackios-xnu-kernel/out/` 已有 **handoff-loader-miro.img … miro7.img**（2026-12-01 构建的 K90 loader 镜像，可 fastboot boot）→ Phase B 的 loader 侧可直接复用。
+- `hackios-xnu-kernel/out/` 已有 **loader-test-miro.img … loader-test.img**（2026-12-01 构建的 K90 loader 镜像，可 fastboot boot）→ Phase B 的 loader 侧可直接复用。
 
 ### 已在 Linux 上验证
 - K90 的 87 个 xnu26 补丁对我们的 `xnu-12377.121.6` 源码 **87/87 干净套用**；
 - 套用后直接编译：Linux 工具链可进入编译，卡在两类**环境缺口**（非 K90 补丁问题）：
-  1. Apple 私有内核头（TrustCache / CoreEntitlements V2 / CodeSignature）——本机已有副本：`/home/g12233/hakios-xnu-kernel-git/include/external/`；
+  1. Apple 私有内核头（TrustCache / CoreEntitlements V2 / CodeSignature）——本机已有副本：`<本机路径>`；
   2. 缺少 UniXNU 的 BCM2837/非苹果兼容补丁栈（`patches/xnu-12377/*`，共 65 个，全部可在干净源码上套用）。
 - 合并测试：先套 65 个 base 兼容补丁 → K90 系列 **72/87** 可套，**15 个冲突**集中在：
   `bsd_init.c、kern_priv.c、sys_work_interval.c、bind_vfsops.c、mockfs_fsnode.c、vm_unix.c、IOService.cpp、KernelConfigTables.cpp、MakeInc.def、pmap.c/h、proc_reg.h、conf/files.arm64、pexpert arm64 Makefile、board_config.h`；
@@ -73,12 +73,12 @@
 
 ## Phase A 里程碑（2026-12-04 12:50）
 
-- 合并工作树 `/home/g12233/xnu-k90-first` 已完成：K90 87 补丁 + UniXNU base 兼容补丁（65 中 64 生效，`non-apple-iommu-bootstrap` 待手工合并）+ K90 全部 xnu/files 覆盖层 + 私有头；
+- 合并工作树 `<本机路径>` 已完成：K90 87 补丁 + UniXNU base 兼容补丁（65 中 64 生效，`non-apple-iommu-bootstrap` 待手工合并）+ K90 全部 xnu/files 覆盖层 + 私有头；
 - 冲突解决：bcm2837-machine-config 手工应用（新增 2 个文件 + MakeInc.def 修改）；pmap.c/h 用 miro 版本；apple_arm64_cpu.h 用 miro 版本；mockfs 暂时从 bsd/conf/files 移除；amcc 文件加 apple_amcc 条件；sart_bootstrap 加非 Apple stub；KernelSupport 库改为可选；
 - **结果：所有源码编译通过（约 39 万行构建日志无编译错误），只剩链接阶段 5 个未定义符号**：
   1. `_CleanPoC_DcacheRegion_Force_nopreempt_nohid`（miro ArmCpu 平台归档）
-  2. `___llvm_profile_get_size_for_buffer_internal`（PGO stub，miro-pgo-stubs.patch 提供）
+  2. `___llvm_profile_get_size_for_buffer_internal`（PGO stub，本机补丁 提供）
   3. `___llvm_profile_write_buffer_internal`（同上）
   4. `_ml_device_is_prod_fused`（miro ArmCpu 平台归档）
   5. `_ml_enable_monitor`（miro ArmCpu 平台归档）
-- 下一步：应用 `miro-pgo-stubs.patch`；把 UniXNU 的 miro 平台代码接进来（`scripts/build-cpu-desktop-kernel.py` / XNU_ARMCPU=1 生成的 `build/armcpu/libArmCpu.a`，正是 miro SoC 移植本体），或先用临时 stub 归档打通一次链接；然后重跑链接得到 miro 版 kernel.macho。
+- 下一步：应用 `本机补丁`；把 UniXNU 的 miro 平台代码接进来（`内核构建脚本` / XNU_ARMCPU=1 生成的 `build/armcpu/libArmCpu.a`，正是 miro SoC 移植本体），或先用临时 stub 归档打通一次链接；然后重跑链接得到 miro 版 kernel.macho。

@@ -4,7 +4,7 @@
 
 - 真因：**用错了 UEFI 源码树**，黑屏与 DisplayDxe/USB 无关。
 - 证据（FD 指纹）：auto1…auto24 全部镜像内嵌的 FD 前 8 字节 = `567091763e480ca8`，
-  它逐字节等于 `/home/g12233/mu/Mu-Silicium-main/Build/miro2Pkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd`
+  它逐字节等于 `<本机路径>`
   （2026-12-03 00:10 构建）。也就是说 auto 系列从头到尾没重编过 UEFI，只换了 ESP 里的 kernel.macho。
 - 而 `mu-silicium-miro`（miroPkg）构建出来的 `2e8161e6…` 里**整条引导栈都不存在**：
   缺 `UniXNU` / `UniXNUDxe` / `UniXNURamDiskDxe` / `DarwinBoot` / `SimpleFbDxe` / `ACPI` / `PmicKeysDxe` / `Shell`。
@@ -15,7 +15,7 @@
 
 ## 1. 回滚与验证（压缩摘要第 1 步）
 
-- `miro.fdf` 已回滚为 `FV = FVMAIN_COMPACT`（备份 `miro.fdf.before-uncomp`）；
+- `板级 FDF 配置` 已回滚为 `FV = FVMAIN_COMPACT`（备份 `板级 FDF 配置备份`）；
 - `Include/DXE.inc` 已恢复 107 行原样（12 行的试验版另存 `DXE.inc.trimmed`）；
 - `miro.dsc` 的 `USE_CUSTOM_DISPLAY_DRIVER` 已复原为 1；
 - 重建 `mu-silicium-miro` 成功（12 s），FD = `2e8161e6…`（正是 13:48 黑屏那版）。
@@ -23,21 +23,21 @@
 
 ## 2. 可复用的 FD 取证工具（本会话新写）
 
-- `work/fv_rebuild_lib.py`：解 LZMA → 外层 FV → 内层 FV → FFS；改完原样重组并回压。
+- `本机 FV 重建脚本`：解 LZMA → 外层 FV → 内层 FV → FFS；改完原样重组并回压。
   自检：不做任何修改时，重组结果与原内层 FV **逐字节一致**（0 差异）→ 工具可信。
-- `work/patch_palette2.py`：原地改 `DarwinBoot` 里 `MiroTrace` 调色板（stage 8 由黑改成白），
+- `本机调色板补丁脚本`：原地改 `DarwinBoot` 里 `MiroTrace` 调色板（stage 8 由黑改成白），
   只动 3 个字节，FV/FFS 头校验和仍为 0。
-- 产物 `work/miro2_fd_trace8.fd` = 已知好 FD + 该探针（`2019c179…`）。
-- 另：`work/patch_fd_generic.py` 可换任意 FFS 模块的 PE（原 `patch_fd_unixnu_pe.py` 的通用版）。
+- 产物 `本机工作 UEFI 镜像` = 已知好 FD + 该探针（`2019c179…`）。
+- 另：`本机通用 FD 补丁脚本` 可换任意 FFS 模块的 PE（原 `本机 FD 补丁脚本` 的通用版）。
 
 ## 3. K90 测试镜像（已生成，待真机）
 
 | 文件 | 大小 | sha256(前 16) | FD |
 |---|---|---|---|
-| `G:\ios26\boot26-k90-1.img` | 49,475,584 | `9015b7e2…` | trace8（stage8 白） |
-| `G:\ios26\boot26-k90-1-safe.img` | 49,491,968 | `c45921ad…` | `56709176…` 原样 |
+| `本机路径` | 49,475,584 | `9015b7e2…` | trace8（stage8 白） |
+| `本机路径` | 49,491,968 | `c45921ad…` | `56709176…` 原样 |
 
-两者 ESP 相同：`/EFI/UniXNU/Payloads/kernel.macho` = `kernel-k90-miro.bin`（打补丁后），
+两者 ESP 相同：`/EFI/UniXNU/Payloads/kernel.macho` = `参考内核镜像`（打补丁后），
 `flashboot.apfs` = 新建的带 stage0 的引导卷，`unixnu.toml` 用 K90 cmdline（rootdev=md0 等）。
 
 ### 为了让镜像能跑，修掉的三个坑
@@ -55,10 +55,10 @@
 
 1. **旧 `flashboot.apfs` 是空壳**：4 MiB 里只有 5,469 字节非零，只有目录项（`sbin/launchd` 等名字），
    没有 stage0 的内容。直接用它一定起不来。
-   已用 `/home/g12233/hackios-userland/tools/apfs/mkapfs.py` 重建（1024 块，9 块数据，stage0 在 0755）。
+   已用 `<本机路径>` 重建（1024 块，9 块数据，stage0 在 0755）。
 2. **现成 stage0 不是 miro 的**：prebuilt 的是 redwood 版（挂 `/dev/md1` 到 `/redwood` 再 exec
    `/redwood/sbin/init`）。miro 上没有 md1 → 它一定失败。
-   miro 自己的 stage0 源码在 `G:\ios26\k90-boot\stage0-min.c`，但二进制不在（52,928 B 那个已丢）；
+   miro 自己的 stage0 源码在 `本机路径`，但二进制不在（52,928 B 那个已丢）；
    Linux 侧有 clang 21 + ld64.lld，可交叉编 arm64 Mach-O，不必回 Mac。
 
 ## 5. 结构性限制（K90 方案要落地必须补）
@@ -71,7 +71,7 @@
 
 ## 6. 建议顺序
 
-1. 真机 `fastboot boot boot26-k90-1.img`，只回答一个问题：**K90 内核在 miro 上能不能起来**（看白色）；
+1. 真机 `fastboot boot boot-test-k90-1.img`，只回答一个问题：**K90 内核在 miro 上能不能起来**（看白色）；
 2. 离线：DarwinBoot 加 RAMDisk1 + 重建 miro2 FD（重编后需真机验证仍能引导）；
 3. 离线：编 miro 版 stage0（不依赖 md1 也能先打印/落盘）；
 4. 之后才是 Phase C（APFS 系统卷 + switch_root）。
@@ -84,8 +84,8 @@
    `mach.development.bcm2837` 16,990,384 B（sha 97e36976…）。
 2. **DarwinBoot**：新增 `<kernel>.aux` → ADT `RAMDisk1` 发布；分支前 `SetWatchdogTimer(150)`
    作为自恢复保险；编译后只把这一个模块 splice 回**已知好 FD**（其余 106 模块原样）。
-   - `miro2_fd_rd1.fd`（sha 484fd9d1…）：RAMDisk1 + 白色 stage8 探针
-   - `miro2_fd_wd.fd`（sha 05774d6d…）：再加看门狗
+   - `uefi-test-rd1.fd`（sha 484fd9d1…）：RAMDisk1 + 白色 stage8 探针
+   - `uefi-test-wd.fd`（sha 05774d6d…）：再加看门狗
 3. **miro 用户态**：手写 arm64 汇编（无 libc，`svc #0x80`）
    - `stage0`：mkdir /annibale → mount devfs → mount md1 → exec /annibale/sbin/init；
      失败路径分别 sleep 40 s / 80 s 后 `reboot(0)`（**用复位延时编码结果**）
@@ -96,8 +96,8 @@
 ### 7.2 真机结果
 | 时间 | 镜像 | 结果 |
 |---|---|---|
-| 14:42 | `boot26-k90-1.img`（旧内核、ADT= PackedRAMDisk） | +100.5 s 回 Android —— 事后判明是 DarwinBoot **拒绝**启动（KeepPacked 与裸 APFS 不匹配），根本没进内核 |
-| 16:40 | `boot26-k90-md1.img`（新内核 + RAMDisk/RAMDisk1） | **180 s 未回、之后 USB 完全不枚举**（至今） |
+| 14:42 | `boot-test-k90-1.img`（旧内核、ADT= PackedRAMDisk） | +100.5 s 回 Android —— 事后判明是 DarwinBoot **拒绝**启动（KeepPacked 与裸 APFS 不匹配），根本没进内核 |
+| 16:40 | `boot-test-k90-md1.img`（新内核 + RAMDisk/RAMDisk1） | **180 s 未回、之后 USB 完全不枚举**（至今） |
 
 **判读**：md1 与 k90-1 的唯一实质差别就是「引导栈修好了」，因此 md1 的『不再自动复位』
 恰恰说明这次**真的跳进内核了**（此前是 UEFI 拒绝后自己复位）。现在卡在内核早期（疑似 md0 APFS 挂载）。
@@ -105,12 +105,12 @@
 ### 7.3 当前阻塞
 - 手机处于挂死状态：Windows 侧无任何 USB 设备（无 adb/fastboot/9008），
   说明 AP 挂住且看门狗未接管；**只能物理长按电源 ~10 s** 才能回来。
-- 已准备好自恢复版本 `boot26-k90-md3.img`（sha d03d8379…）：
+- 已准备好自恢复版本 `boot-test-k90-md3.img`（sha d03d8379…）：
   DarwinBoot 分支前 `SetWatchdogTimer(150)`，加上用户态 8/40/80 s 复位信标；
   下一轮只要设备回来就能**用回 Android 的延时**判断走到哪一步，不需要看屏幕。
 
 ### 7.4 恢复后的自动流程（脚本化）
-1. `adb reboot bootloader` → `fastboot boot boot26-k90-md3.img`
+1. `adb reboot bootloader` → `fastboot boot boot-test-k90-md3.img`
 2. 轮询 `adb devices`，记录回 Android 的秒数 T（≈ 复位延时 + Android 启动 ~30 s）
 3. 判读：T≈38 s → init2 跑到了（md1 挂载+exec 全通）；T≈70 s → stage0 到了但 exec 失败；
    T≈110 s → stage0 到了但 md1 挂载失败；T≈180 s → 内核跑到但没进用户态（看门狗兜底）；
@@ -129,12 +129,12 @@
 - 待用镜像（设备一回来就能跑）：
   | 镜像 | 变量 | sha256 前缀 |
   |---|---|---|
-  | `boot26-k90-md3.img` | 看门狗 150 s + 8/40/80 s 复位信标（autopilot2 目标） | d03d8379 |
-  | `boot26-k90-md5.img` | K90 最小 cmdline | 41d9c2de |
-  | `boot26-k90-md6.img` | `cpus=1 bootcpu=0`（规避 SMP 上电） | eb2f1905 |
+  | `boot-test-k90-md3.img` | 看门狗 150 s + 8/40/80 s 复位信标（autopilot2 目标） | d03d8379 |
+  | `boot-test-k90-md5.img` | K90 最小 cmdline | 41d9c2de |
+  | `boot-test-k90-md6.img` | `cpus=1 bootcpu=0`（规避 SMP 上电） | eb2f1905 |
 - `autopilot2`（job pwsh-272d33be4e604819）：12 s 轮询、14 小时窗口；一旦设备出现，
   自动 `reboot bootloader` → `fastboot boot md3` → 记录回 Android 的延时（adb/fastboot 两种归宿都记），
-  结果写 `G:\ios26\autolog\autopilot2.log`。
+  结果写 `本机路径`。
 ## 9. 01:40 状态（重要更正 + 关键发现）
 
 ### 9.1 更正
@@ -142,7 +142,7 @@ md11 那次 +146 s 回 Android 是**用户手动重启**，不是我们的信标
 所以「内核已进用户态」的判断作废：**内核是挂死的**。
 
 ### 9.2 已确证的两件事
-1. **链路上到内核是通的**：用**原封不动的已知好 FD**（`miro2_fd_good_56709176.fd`）+ 我们的 ESP/ADT/kernel，
+1. **链路上到内核是通的**：用**原封不动的已知好 FD**（`uefi-test-good_56709176.fd`）+ 我们的 ESP/ADT/kernel，
    loader 过检、DarwinBoot 交接、内核被进入（黑屏，因为 pristine FD 的 stage8 是黑色）。
 2. **splice 路线不可用**：把重编的 DarwinBoot 塞回老 FD 后，loader 报 `returned: Unsupported`，
    即 `LocateProtocol(gUniXNULoaderProtocolGuid)` 失败 = 驱动没被 dispatch；
@@ -184,7 +184,7 @@ K90 存储栈基本是独立新文件，合并主要是 conf/files + bsd_init/vf
 - `bsd/conf/files` 加回 15 条存储相关条目（备份 `.before-apfs`）：
   `annibale_ufs.c / annibale_ufshc.c / annibale_rpmh.c / annibale_image.c / annibale_sparse.c`
   `annibale_apfs_check{,_walk,_write}.c`、`miscfs/apfs/{deflate,zbitmap,lib,write,store,vfsops,vnops}.c`
-- 重编任务 job `pwsh-2df1b398701942b7`（日志 `/mnt/g/ios26/work/build_apfs.log`）
+- 重编任务 job `pwsh-2df1b398701942b7`（日志 `<本机路径>`）
 
 剩下的 63 条 K90 条目（adreno8 16 条、annibale 外设、mhi、mockfs、ramfs、pthread）**暂未加回**，
 等存储栈跑通再按需补，避免一次性引入编译错误。
@@ -211,10 +211,10 @@ _mdevgetkernelrange / _gic_v3_spi_attach / _annibale_spmi_lock / _sysctl__kern_a
 ### 两条路
 | 路线 | 内容 | 评估 |
 |---|---|---|
-| **1. 回到 K90 原生架构** | `fastboot boot handoff-loader-miro7.img`（loader 源码自带 `platform_miro`）+ 正确打包的 `payload.xnup`（kernel + ramdisk(root26.apfs) + rdimage(flashboot)） | loader 侧现成、miro 平台已支持；缺的是 root26.apfs 和一次正确打包 |
+| **1. 回到 K90 原生架构** | `fastboot boot loader-test.img`（loader 源码自带 `platform_miro`）+ 正确打包的 `payload.xnup`（kernel + ramdisk(root26.apfs) + rdimage(flashboot)） | loader 侧现成、miro 平台已支持；缺的是 root26.apfs 和一次正确打包 |
 | **2. 把 loader ABI 移植进我们的 UEFI** | 在 DarwinBoot/UEFI 里实现返回 stub + 磁盘/日志/NVRAM 服务 | 工作量大（loader_0*.inc ~400 KB 的服务面），但不依赖 K90 的 fastboot 流程 |
 
-建议先走路线 1：那是 K90 设计上的运行方式，miro loader 已编出来过（`handoff-loader-miro7.img`），
+建议先走路线 1：那是 K90 设计上的运行方式，miro loader 已编出来过（`loader-test.img`），
 我们的 payload 里缺 aux（root26.apfs），先补齐再测。
 
 ### 本轮已保留的改动（都在 xnu-k90-first）
@@ -226,14 +226,14 @@ _mdevgetkernelrange / _gic_v3_spi_attach / _annibale_spmi_lock / _sysctl__kern_a
 
 ### 做了什么
 用 K90 自己的工具链做了**两个** 96 MiB 的 sealed loader 镜像（`mkpayload.py` + `reseal-loader-img.py`，
-参考镜像 = `handoff-loader-miro7.img`，自带 192 B shim + ~3 MiB 他们的 UEFI FD + 958 KB miro DTB）：
+参考镜像 = `loader-test.img`，自带 192 B shim + ~3 MiB 他们的 UEFI FD + 958 KB miro DTB）：
 
 | 镜像 | payload | 结果 |
 |---|---|---|
-| `loader-miro-ours.img` | K90 内核 + **我们的 stage0 引导卷** | 跳转后 ~1 s 复位，Android 在 +27 s 回来 |
-| `loader-miro-stockpayload.img` | K90 内核 + **他们自己的 flashboot.apfs** | 同样复位，Android 在 +42 s 回来 |
+| `loader-test-ours.img` | K90 内核 + **我们的 stage0 引导卷** | 跳转后 ~1 s 复位，Android 在 +27 s 回来 |
+| `loader-test-stockpayload.img` | K90 内核 + **他们自己的 flashboot.apfs** | 同样复位，Android 在 +42 s 回来 |
 
-A/B 一致 → **不是打包问题，是 loader 本身**。这与 12-04 那次 `handoff-loader-miro7.img` 黑屏复位的结论完全一致。
+A/B 一致 → **不是打包问题，是 loader 本身**。这与 12-04 那次 `loader-test.img` 黑屏复位的结论完全一致。
 
 ### 他们的 loader FD 是什么
 - 解压后 28,205,840 B = shim(~192 B) + FD(~3 MiB) + XNUP(25 MB)
@@ -307,7 +307,7 @@ A/B 一致 → **不是打包问题，是 loader 本身**。这与 12-04 那次 
 - 对应：1001 knote / 1002 eventhandler / 1003 aio / 1004 pthread / 1005 psem / 1006 nwk_wq / 1007 dlil / 1008 socketinit / 1009 domaininit
 ## 15. 02:15 里程碑：iOS 26 内核在 miro 上跑通用户态
 
-### 决定性的日志（boot26-k90-fork.img 实测）
+### 决定性的日志（boot-test-k90-fork.img 实测）
 ```
 [39.147893]: bsd_init: calling sigint
 [39.147931]: bsd_init: calling load_bsd_bootstrap
@@ -337,12 +337,12 @@ fork → exec /sbin/launchd（我们的 stage0）→ **用户态代码运行并�
 ### 构建环境最终形态（scripts/build_arm64_env.sh）
 - `DARWIN_TRIPLE=arm64-apple-ios26.0`、`UNIXNU_XNU_ARCH=arm64`
 - `IIG=/opt/unixnu-linux/XcodeDefault.xctoolchain/usr/bin/iig`
-- `xcrun` shim（/home/g12233/bin/xcrun）：转发 clang/nm、回答 --show-sdk-path
+- `xcrun` shim（<本机路径>）：转发 clang/nm、回答 --show-sdk-path
 - `libpthread_kernel.a` 已用 arm64 重编，但整链（pthread→corecrypto14→封签）未打通，暂用容错补丁
 
 ### 下一步
 交付 md1（辅助盘）让 stage0 exec 真正的 init：
-- DarwinBoot 的 `RAMDisk1` 发布代码已存在；ADT 的 `RAMDisk1` 节点已补；`aux_md2.apfs` 已有
+- DarwinBoot 的 `RAMDisk1` 发布代码已存在；ADT 的 `RAMDisk1` 节点已补；`aux 卷镜像` 已有
 - 验证信号：stage0 打印 `S0:md1 ok` 并 exec init2（init2 打印后复位）
 ## 16. 03:40 双盘（md0+md1）验证：挂载成功，userland exec 触发 SIGBUS
 
@@ -368,12 +368,12 @@ fork → exec /sbin/launchd（我们的 stage0）→ **用户态代码运行并�
 2. 备选方案：stage0 用 `fork()+exec` 而不是直接 exec（init 语义上更正统）
 3. 检查 ux_exception 的异常端口/`ux_handler_setup()` 在 initproc 上的行为
 
-### 复现用命令（镜像都在 G:\ios26\）
-- 挂载+A/B: `boot26-k90-ab.img`（30 秒 sleep → 76.18 reboot ✓）
-- 挂载+exec: `boot26-k90-rootexec.img`（SIGBUS）
-- 内核: `/home/g12233/k90tree/build/.../mach.development.bcm2837`（含 apfs/crit-exit 诊断）
-- stage0 源码: `/mnt/g/ios26/work/stage0/stage0v2.s`（sigprocmask + 正确 mount）
-- 卷构建: `mkapfs.py -o flashboot_x.apfs Flashboot=/tmp/fbroot_x`（需含 /annibale、/sbin/launchd、/sbin/init2）
+### 复现用命令（镜像都在 本机路径）
+- 挂载+A/B: `boot-test-k90-ab.img`（30 秒 sleep → 76.18 reboot ✓）
+- 挂载+exec: `boot-test-k90-rootexec.img`（SIGBUS）
+- 内核: `<本机路径>`（含 apfs/crit-exit 诊断）
+- stage0 源码: `<本机路径>`（sigprocmask + 正确 mount）
+- 卷构建: `mkapfs.py -o 临时 flashboot 卷 Flashboot=<临时目录>/fbroot`（需含 /annibale、/sbin/launchd、/sbin/init2）
 ## 17. 03:47 execve 已证明可用（关键突破）
 
 ### 实测
@@ -385,8 +385,8 @@ fork → exec /sbin/launchd（我们的 stage0）→ **用户态代码运行并�
 
 ### 关于第 4 步（真 launchd / SpringBoard）的现实约束
 - 现有可用素材：
-  - `/home/g12233/hackios/ios165/rootfs/` —— **完整 iOS 16.5 rootfs**（含真 `sbin/launchd` 525 KB）
-  - `/home/g12233/k90/payload/flashboot.apfs` —— K90 的小 flashboot 卷（内含 sbin/launchd）
+  - `<本机路径>` —— **完整 iOS 16.5 rootfs**（含真 `sbin/launchd` 525 KB）
+  - `<本机路径>` —— K90 的小 flashboot 卷（内含 sbin/launchd）
 - **硬约束**：真 Apple userland（launchd/SpringBoard/dyld）是 **arm64e**（带 PAC）；
   我们当前内核为了能编译通过，是 **arm64（PAC 关闭）** → 无法执行 arm64e 用户态二进制。
 - 所以「接真 launchd 看 SpringBoard」的前置条件是：
@@ -432,9 +432,9 @@ A. 修内核栈（1 处赋值），然后可尝试真 launchd（但真 userland 
 B. 用 init7 配方继续搭我们自己的 arm64 用户态（挂载/读文件/写屏测试）
 
 ### 相关镜像
-- `boot26-k90-i7.img`：init7 存活（本配方验证）
-- `boot26-k90-stacklog.img`：带 create_unix_stack 日志
-- `boot26-k90-i3/i4/img`：execve/write 验证
+- `boot-test-k90-i7.img`：init7 存活（本配方验证）
+- `boot-test-k90-stacklog.img`：带 create_unix_stack 日志
+- `boot-test-k90-i3/i4/img`：execve/write 验证
 ## 19. 12:40 今日两个里程碑 + arm64e 结论
 
 ### A. exec 栈根因修复（已验证）
@@ -446,7 +446,7 @@ B. 用 init7 配方继续搭我们自己的 arm64 用户态（挂载/读文件/�
   `crit exit ... rv=0x2a00 sig=0 status=42` ✓
 
 ### B. K90 真实 userland 已跑起来
-- 把 /home/g12233/k90/root（20MB，mkapfs -z 压到 5.4MB）打进 md0 卷
+- 把 <本机路径>（20MB，mkapfs -z 压到 5.4MB）打进 md0 卷
 - stage0 挂 md1 后 exec `/sbin/init90`（K90 的 /sbin/init，arm64 静态 68,992B）
 - 日志出现一串 `fast fault ... ftype=5 r=5 -> vm_fault`（取指缺页）→ K90 init 真的在执行
 - 之后 `PWRD: PowerOff`（init 找不到 data 卷，按其逻辑停止）
@@ -460,11 +460,11 @@ B. 用 init7 配方继续搭我们自己的 arm64 用户态（挂载/读文件/�
   当前树只有 `config/MASTER.arm64.bcm2837`，makedefs 无 ARM64E 条目 → 需要新增 arm64e 构建配置
 
 ### D. 素材盘点（重要）
-- `/mnt/i/MacShare/ios26-tools/iPhone18,2_26.6.2_23G90_Restore.ipsw` —— **iOS 26.6.2 完整固件**
-- `/mnt/i/MacShare/iPhone16,2_17.7_21H16_Restore.ipsw` —— iOS 17.7 固件
-- `/home/g12233/hackios/ios165/20F66__iPhone10,3_6/dyld_shared_cache_arm64*` —— iOS 16.5 arm64 共享缓存
-- `/home/g12233/hackios/ios165/rootfs/` —— iOS 16.5 rootfs（3GB，缺 libSystem 实体）
-- `/home/g12233/k90/root/` —— K90 测试 userland（init arm64 静态 + 42 个 arm64e 工具 + lib）
+- `<本机路径>` —— **iOS 26.6.2 完整固件**
+- `<本机路径>` —— iOS 17.7 固件
+- `<本机路径>` —— iOS 16.5 arm64 共享缓存
+- `<本机路径>` —— iOS 16.5 rootfs（3GB，缺 libSystem 实体）
+- `<本机路径>` —— K90 测试 userland（init arm64 静态 + 42 个 arm64e 工具 + lib）
 
 ### E. 下一步（建议）
 1. 为 arm64e 内核建立构建配置（参考 K90 树原有 iOS 26 arm64e 配置；新增 MASTER.arm64e.bcm2837）
@@ -485,9 +485,9 @@ B. 用 init7 配方继续搭我们自己的 arm64 用户态（挂载/读文件/�
   3. 8 个 conf/Makefile.arm64e + files.arm64e + *.arm64e.exports + osfmk/arm64e 副本
   4. osfmk/conf/files.arm64e：machine_routines_asm.s 去掉 'optional nos_arm_asm'
      （PAC 汇编必须编进来，否则链接缺 ml_sign_thread_state 等）
-  5. 清空 /home/g12233/k90stub/libK90Stubs.a（保留一个占位目标）避免重复符号
+  5. 清空 <本机路径>（保留一个占位目标）避免重复符号
   6. 构建脚本第 851 行改为 ARCH_CONFIGS=${XNU_ARCH_CONFIG:-ARM64}
-- 构建命令：bash /mnt/g/ios26/work/build_arm64e_env.sh（XNU_ARCH_CONFIG=ARM64E）
+- 构建命令：bash <本机路径>（XNU_ARCH_CONFIG=ARM64E）
 
 ### DarwinBoot 需要接受 arm64e 内核（已修）
 - DarwinBoot.c 原来要求 MH_EXECUTE 的 cpusubtype==0；改成接受 0 或 2
@@ -507,14 +507,14 @@ PC=OSRuntimeCallStructorsInSection+0x19c, panic caller=_sleh_synchronous_sp1
   或让 DarwinBoot 实现完整的 chained-fixup + PAC 签名（ProgramPacKeys 已存在）
 
 ### 素材
-- iOS 26.6.2 IPSW: /mnt/i/MacShare/ios26-tools/iPhone18,2_26.6.2_23G90_Restore.ipsw
-- K90 userland: /home/g12233/k90/root（init arm64 静态 + 42 个 arm64e 工具）
+- iOS 26.6.2 IPSW: <本机路径>
+- K90 userland: <本机路径>（init arm64 静态 + 42 个 arm64e 工具）
 ## 21. 14:55 战略发现：真 iOS userland 是 arm64（hackios 重编译版）
 
 ### 证据
 - K90 项目自己的 `payload/kernel.bin`: cputype 0x100000c, **cpusub 0x0 = arm64**
-- `/home/g12233/hackios/ios165/rootfs/sbin/launchd`: **Mach-O 64-bit arm64**（不是 arm64e）
-- `/home/g12233/hackios/ios165/rootfs/usr/lib/dyld`: **arm64**
+- `<本机路径>`: **Mach-O 64-bit arm64**（不是 arm64e）
+- `<本机路径>`: **arm64**
 - rootfs 3.0 GB；对应 dyld 共享缓存 2.6 GB
 
 → hackios 项目把整个 iOS 16.5 用户态**重编译/替换成 arm64**，配合 arm64 内核运行。
@@ -535,7 +535,7 @@ PC=OSRuntimeCallStructorsInSection+0x19c, panic caller=_sleh_synchronous_sp1
 - 若继续：需自行生成完整 thread_starts 表，或让 loader 完成全部 PAC 签名（工程量大）
 ## 22. 16:45 重大发现：上一条链（UniXNU）能启动，panic 在 NativeUfs::start
 
-### 启动结果（boot26-oldunixnu.img = 上个工程的 boot.img）
+### 启动结果（boot-test-oldunixnu.img = 上个工程的 boot.img）
 内核起来了，有真正的文本 panic 屏（黑底、彩色条、可读回溯）——说明显示/控制台/驱动匹配框架都在工作：
 ```
 OnePlus 13T / XNU PANIC   (标题字符串来自共享树)
@@ -547,7 +547,7 @@ HALTED; no software reboot   (SCREEN TEXT CLIPPED)
 ```
 
 ### 定位到的关键源码
-- `/home/g12233/UniXNU/out/feeds/ShengUfs-38c19c2b/` = 该内核的 UFS 根驱动（NativeUfs.cpp + RootLayout.h）
+- `<本机路径>` = 该内核的 UFS 根驱动（NativeUfs.cpp + RootLayout.h）
 - `RootLayout.h:108`: `static const char wanted[] = "userdata";`
   → 驱动在 LUN0 GPT 里找**名为 "userdata" 的分区**
 - 但我们手机上的 13.12 GiB 安装在 **"unixnu"** 分区（sda35），不是 userdata（sda34）
@@ -559,7 +559,7 @@ HALTED; no software reboot   (SCREEN TEXT CLIPPED)
 `sheng-*`（显示/GPU/touch/panel/vsync 全开）、`cpus=8`、`debug=0x14e`
 
 ### 构建/修复线索
-- 该内核的构建树：`/home/g12233/UniXNU/out/miro/ipados-17.7.11-21H461/miro/tree/`
+- 该内核的构建树：`<本机路径>`
 - 二进制：`.../miro/kernel/kernel.macho`（127MB，Dec1）、`.../miro/payload/payload.img`（160MB）
 - 修复思路：把 NativeUfs 的分区名改成 unixnu（或两者都接受）→ 重新构建该内核 → 重打 boot.img
 
@@ -589,10 +589,10 @@ root seq 从 a 变 b、last stage 从 "IST 0 IOHIDEventDriver matching" 变为 "
 
 ### 重编内核被卡住
 `./unixnu build kernel` 失败于设备补丁漂移：
-`miroboard-main/patches/xnu/pagani-bootstrap.patch` 无法应用（kern_exec.c:8096 上下文不匹配）
+`参考仓库 bootstrap 补丁` 无法应用（kern_exec.c:8096 上下文不匹配）
 （先 `./unixnu tree` 重组树也无法解决，属 feed 版本与补丁不匹配）
 
 ### 下一步（优先级）
-1. 修补丁漂移：手工应用/重生成 pagani-bootstrap.patch，让 `./unixnu build kernel` 能跑
+1. 修补丁漂移：手工应用/重生成 bootstrap 补丁，让 `./unixnu build kernel` 能跑
 2. 用新版 BootProgress（消息在回溯前）重编 → panic 消息可见 → 定位断言真正原因
 3. 备选：boot args 加 `sheng-log=1` 把日志写到 userdata 尾部再读（有数据风险）

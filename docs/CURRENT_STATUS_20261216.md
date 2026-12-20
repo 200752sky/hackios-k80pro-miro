@@ -9,11 +9,11 @@
 | 项目 | 值 |
 |---|---|
 | 设备 | REDMI K80 Pro (`miro`) · iOS 26.6.2 23G90 · XNU 12377.121.6 |
-| 测试 payload | `iter392bx-ftsmulti.bin`（52,982,664 B，sha256 `9d581d2baf511580d8011b494afc997e073c4789744d6b3428140885652267ca`） |
+| 测试 payload | `payload-ftsmulti.bin`（52,982,664 B，sha256 `9d581d2baf511580d8011b494afc997e073c4789744d6b3428140885652267ca`） |
 | 内核 | `kernel-ftsmulti.macho`（sha256 `0534F96E6283D05444E90CF13BBFF4BA788DBA4E3A4732DD57CEEBB447372BD2`） |
-| Root | `root-p4-bt11.apfs`（含 `Applications/TrollStore.app`；sha256 `35d5b194…cb86c`） |
+| Root | `root-test-bt11.apfs`（含 `Applications/TrollStore.app`；sha256 `35d5b194…cb86c`） |
 | 启动 tag | `pkm1bt4ai2`（2026-12-16 21:18 启动成功） |
-| 回退 payload | `iter392bw-cool2.bin`（无多点触控，保留降温参数）、`iter392bu-ufsh8b.bin`（UFS Auto-Hibern8，无降温/多点） |
+| 回退 payload | `payload-cool2.bin`（无多点触控，保留降温参数）、`payload-ufsh8b.bin`（UFS Auto-Hibern8，无降温/多点） |
 
 ### 当前启动参数（payload cmdline，省略 xnuloader 自动前缀）
 
@@ -87,7 +87,7 @@ cpufreq_mhz=2400 fts_debug=1
 
 ### 3.6 降温 profile
 
-- `iter392bw-cool2.bin` 起：`touch_poll_us=4000`、`fb_threads=2`、`cpufreq_mhz=2400`；120 Hz、GPU 频率策略保持。
+- `payload-cool2.bin` 起：`touch_poll_us=4000`、`fb_threads=2`、`cpufreq_mhz=2400`；120 Hz、GPU 频率策略保持。
 - 实测待机 30 s 的 cpufreq 由原来 domain0/1 大量 3072 MHz 降到约 1017–1555 MHz，传感器约 58–61 °C（最热 70.6 °C→70.3 °C）。
 - **注意**：测试时电池约 46 °C、USB 充电电流 0.6–1.0 A，电池温度仍由充电主导。要显著降温需先拔掉充电线/锁屏复测。未测长时锁屏功耗与读延迟。
 
@@ -102,12 +102,12 @@ cpufreq_mhz=2400 fts_debug=1
 - `xnu/files/bsd/sys/annibale_input.h` — 输入 ABI；
 - `xnu26/files/`、`xnu26/patches/` — xnu26 补丁与覆盖文件（含 `annibale_boot_defaults.h`）；
 - `xnu-src/xnu-12377.121.6/pexpert/gen/bootargs.c` — 已打 boot-defaults 补丁的源文件；
-- `scripts/` — 本次使用的 payload 构建与启动重试脚本（含 `boot_wifi_nopoll.py`）；
+- `scripts/` — 本次使用的 payload 构建与启动重试脚本（含 `启动脚本`）；
 - `root/` — BlueTool plist 与 launchd 合并配置。
 
 ## 5. 复现/构建提示（本机路径仅作过程记录）
 
 - 内核在 macOS 构建机（WSM）的 `~/hackios-xnu-kernel`，`xnu26/build-macos.sh` 会把 `xnu/files` 与 `xnu26/files` 覆盖进 `xnu-src`；`xnu26/patches` 只在首次 `xnu26/apply.sh` 应用。
-- payload 由 `scripts/build_iter392bx_ftsmulti.py` 一类的脚本基于上一版 payload 替换 kernel/root/cmdline 生成；实际二进制不提交。
+- payload 由 `构建脚本` 一类的脚本基于上一版 payload 替换 kernel/root/cmdline 生成；实际二进制不提交。
 - 启动每次可能出现蓝牙 ramp stall（`bt: stop:`）；重试脚本会自动重来。
 - 已知未解决：A2DP 音质（115200 带宽）、充电时的电池高温、长时功耗/延迟数据、极近双指合并。

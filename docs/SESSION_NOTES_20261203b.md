@@ -9,7 +9,7 @@
 2. **23F84 原始 root 镜像管线全程打通**：
    - Apple CDN 断流后自写可续传下载器；Linux 上 AEA 解密（liblzfse + HPKE）成功；
    - 生成 vroot 块校验表并与内核内置签名策略逐项校验通过；
-   - 产出 userdata-root.img = 14,088,667,136 B（13.12 GiB），已通过 `fastboot flash unixnu` 写入专用分区（Android 未动）。
+   - 产出 userland root 镜像 = 14,088,667,136 B（13.12 GiB），已通过 `fastboot flash unixnu` 写入专用分区（Android 未动）。
 3. 定位并修复 source storage 启动路径两个问题：
    - `native_source_storage_start()` 原来在 vfsinit 后调用会**死锁**在 OSKextLoadKextWithIdentifier；已移到 setconf() 前（补丁已存 patches-local/）；
    - `ml_unsafe_kernel_text()` 断言因 ADT 缺少 iBoot 属性而触发；已放宽（补丁已存）。
@@ -18,10 +18,10 @@
    或让 IOStorageFamily 在系统正常的 kext 启动阶段加载。
 
 ## 关键文件
-- 最新镜像：G:\ios26\boot26-fixpac29.img（内核 sha 5f7debc7…）
-- 已刷 unixnu：G:\ios26\userdata-root.img（13.12 GiB，窗口哈希与策略匹配）
-- 本机补丁：G:\ios26\patches-local\{bsd_init-move-srcstor.patch, ml-unsafe-text.patch}
-- 23G90 换装包：G:\ios26\ios26-23G90\（meta2.json、policy-os/policy-systemos、swap-23G90.sh、99-restore-23F84.sh）
+- 最新镜像：本机路径（内核 sha 5f7debc7…）
+- 已刷 unixnu：本机路径（13.12 GiB，窗口哈希与策略匹配）
+- 本机补丁：本机补丁快照目录
+- 23G90 换装包：本机 iOS 系统镜像换装工具目录
 - 内核工作树：out/miro/ipados-26.5.2-23F84/miro_defconfig26/tree/.cache/xnu-work（直接改源码时 stamp 不需变）
 
 ## 下一步（明天）

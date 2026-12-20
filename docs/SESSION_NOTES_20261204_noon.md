@@ -20,8 +20,8 @@
 - ramoops 内核日志写入已开启并对齐 miro 的 ramoops 区（0xa3500000, console/pmsg 各 2MiB, 64 copies），
   但 Android 启动时会清理该区域，pstore 读取通道暂不可用；
 - 全自动测试循环（刷入→自动复位→Android 回来→收集）已可用；
-- 所有补丁/源码快照：G:\ios26\patches-local\（xnu-all-current-session.patch 等）；
-- 镜像 boot26-auto1..auto24.img 均在 G:\ios26\。
+- 所有补丁/源码快照：本机补丁快照目录；
+- 镜像 boot-test-auto1..auto24.img 均在 本机路径。
 
 ## 下一步（二选一，待定）
 A. 继续修 OSMetaClass 类注册（与 Apple 二进制 ABI 对齐；预计还需数小时，成功率中等）；
