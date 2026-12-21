@@ -40,10 +40,10 @@ K90（`annibale`）与 K80 Pro（`miro`）同为 SM8750 平台，Wi‑Fi 同为 
 | ✅ | 双系统与启动菜单 | `boot_b` 持久化 `xnuloader dual02`（内置内核+ramdisk+rdimage），冷启动菜单可选 iOS / Android / Fastboot，无需电脑；Android 侧 KernelSU 模块一键切回 iOS；`userdata` 168G 与 Android 数据保留 |
 | 🟡 | 相机 | 后摄 Camera.app 原生 UI 与拍照可用；前摄预览/成片方向已修；前摄调色发灰偏绿、拍摄延迟与 Video 模式重载未解决 |
 | ✅ | 亮度与手电筒 | 亮度范围 15–5460，最低/最高面板回读一致，重启后保留（2248）；控制中心手电按钮出现，AVFlashlight/内核 `/dev/annibale-torch` 点亮 500/1000 并可关闭；EDR `MinEDRScalingFactorLimit=1` 生效，打开应用无额外 1.2× 背光请求。见 [docs/VALIDATION_20261221.md](docs/VALIDATION_20261221.md) |
-| ❌ | 系统自带壁纸 | **后续约 39 分钟出现 GPU BO 耗尽/backboardd 崩溃循环，已回滚原稳定镜像，fix8 不能日常使用。** fix8 曾通过真机与 8 分钟动态壁纸压力观察：恢复 `duetexpertd`/`mobileassetd`（后者仅开机一次）并仅对 IOSurface 导入渲染目标补 ShaderRead，画廊全部缩略图与 iOS 26 动态壁纸编辑器正常，无 GPU 耗尽/SpringBoard 崩溃循环。每次开机仍有一条 `mobileassetd` 安全个性化后台报告。见 [docs/WALLPAPER_BUILTIN_FIX_20261221.md](docs/WALLPAPER_BUILTIN_FIX_20261221.md) |
+| 🟡 | 系统自带壁纸 | **当前运行带 `gpu_recover=1` 的恢复候选，6 小时正常使用未复现 GPU BO 耗尽；无恢复参数的 fix8 曾在约 39 分钟失败，根因（触发 GPU 停转的具体绘制）仍待定位。** 此前真机与 8 分钟动态壁纸压力观察：恢复 `duetexpertd`/`mobileassetd`（后者仅开机一次）并仅对 IOSurface 导入渲染目标补 ShaderRead，画廊全部缩略图与 iOS 26 动态壁纸编辑器正常，无 GPU 耗尽/SpringBoard 崩溃循环。每次开机仍有一条 `mobileassetd` 安全个性化后台报告。见 [docs/WALLPAPER_BUILTIN_FIX_20261221.md](docs/WALLPAPER_BUILTIN_FIX_20261221.md) |
 | 🟡 | 照片墙纸 | 从相册选图进入设为墙纸编辑器后不再崩溃，约 15–20 秒可出预览；点「添加」仍报「无法保存墙纸，稍后再试」，重试出现空间场景模型下载失败，尚未完成上墙（待排查） |
-| ❌ | 内核与启动 | **当前回滚至原稳定镜像。** XNU 12377 可启动并正常重启回到 loader，普通重启卸载 `/dev` 修复已实测通过；boot‑defaults 机制已移植（miro 最小表仅 `ufs_native_auto_hibern8=2`） |
-| ❌ | 电池与温控 | **k90full 长期运行出现 GPU BO 耗尽并回滚原镜像，当前不可用。** 降温 profile（`touch_poll_us=4000`、`fb_threads=2`）保留；CPU 90/82/95 °C、GPU 90/85/95 °C 对齐，去除了 `cpufreq_mhz=2400` 与旧 GPU 上限，SCMI 满表 3532/4320 MHz 实际可达；启动压力窗口观测到两档满频、温度限档，空闲回落约 71/64/59 °C；**充电时电池仍可到约 46 °C**，电池 42/45 °C 限频、GPU 最高 1.1 GHz 与 GPU 高温触发、长时功耗未单独实测。见 [docs/K90_THERMAL_ALIGN_20261221.md](docs/K90_THERMAL_ALIGN_20261221.md) |
+| 🟡 | 内核与启动 | 当前运行带 `gpu_recover=1` 的恢复候选（6 小时浸泡无 BO 失败）；XNU 12377 可启动并正常重启回到 loader，普通重启卸载 `/dev` 修复已实测通过；boot‑defaults 机制已移植（miro 最小表仅 `ufs_native_auto_hibern8=2`） |
+| 🟡 | 电池与温控 | 恢复候选保留降温 profile（`touch_poll_us=4000`、`fb_threads=2`）；CPU 90/82/95 °C、GPU 90/85/95 °C 对齐，去除了 `cpufreq_mhz=2400` 与旧 GPU 上限，SCMI 满表 3532/4320 MHz 实际可达；启动压力窗口观测到两档满频、温度限档，空闲回落约 71/64/59 °C；**充电时电池仍可到约 46 °C**，电池 42/45 °C 限频、GPU 最高 1.1 GHz 与 GPU 高温触发、长时功耗未单独实测。见 [docs/K90_THERMAL_ALIGN_20261221.md](docs/K90_THERMAL_ALIGN_20261221.md) |
 | ❌ | 暂未实现 / 未验证 | 蜂窝网络/5G、传感器、定位、隔空投送、屏幕镜像、CarPlay 等当前 miro 版本未做 |
 
 <!-- 版式参照支持状态截图；状态按 miro 实际验证结果填写，未照抄其他项目的能力。 -->
