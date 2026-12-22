@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Assemble a separate miro root from a trusted local firmware tree or APFS."""
 import argparse
+import adsp
 import hashlib
 import json
 from pathlib import Path
@@ -28,7 +29,7 @@ AUDIO = re.compile(r"adsp\.(?:mdt|b(?:0[2-9]|[1-9][0-9]))")
 
 
 def wanted(name):
-    return name in BASE | OPTIONAL or AUDIO.fullmatch(name)
+    return name in BASE | OPTIONAL
 
 
 def from_image(image):
@@ -92,7 +93,7 @@ def collect(source):
     return blobs
 
 
-def validate(files, audio):
+def validate(files):
     missing = BASE.difference(files)
     require(not missing, f"missing {sorted(missing)}")
     for name, data in files.items():
@@ -105,21 +106,19 @@ def validate(files, audio):
             require(data.startswith(b"RWCISP02"), f"invalid {name}")
         if name.endswith((".mbn", ".mdt")):
             require(data.startswith(b"\x7fELF"), f"invalid {name}")
-    if audio:
-        require("adsp.mdt" in files and "adsp.b02" in files, "missing ADSP metadata or b02")
-        parts = sorted(int(n[-2:]) for n in files if n.startswith("adsp.b"))
-        require(parts == list(range(2, max(parts)+1)), "gap in ADSP segments")
 
 
 def stage(user, env, source, tools, audio):
     """Use a temporary sibling so upstream's relative paths remain valid."""
     sys.path[:0] = [str(user / "tools/apfs"), str(tools)]
+    if audio:
+        adsp.check(audio)
     files = collect(source)
     for name in GPU | OPTIONAL:
         path = user / "firmware-gen8" / name
         if name not in files and path.is_file():
             files[name] = read(path)
-    validate(files, audio)
+    validate(files)
     script = user / "userland/build.sh"
     text = script.read_text()
     start = text.index("for camera_sensor in front wide; do")
@@ -131,14 +130,12 @@ def stage(user, env, source, tools, audio):
     with tempfile.TemporaryDirectory() as tmp, tempfile.NamedTemporaryFile(
             dir=script.parent, mode="w", suffix=".sh") as sibling:
         for name, data in files.items():
-            if audio or not AUDIO.fullmatch(name):
-                (Path(tmp) / name).write_bytes(data)
+            (Path(tmp) / name).write_bytes(data)
         sibling.write(text)
         sibling.flush()
         subprocess.run(["bash", sibling.name], env=dict(env, MIRO_FW=tmp, ADSP=""), check=True)
         for name, data in files.items():
-            if audio or not AUDIO.fullmatch(name):
-                require((script.parent / "root/fw" / name).read_bytes() == data, name)
+            require((script.parent / "root/fw" / name).read_bytes() == data, name)
 
 
 def run():
@@ -146,7 +143,7 @@ def run():
     p.add_argument("config", type=Path)
     p.add_argument("source", type=Path, help="dedicated input directory or 24 MiB root.apfs")
     p.add_argument("dest", type=Path, help="new output directory")
-    p.add_argument("--audio", action="store_true", help="also require and stage ADSP files")
+    p.add_argument("--audio", type=Path, help="check separate ADSP directory without embedding it")
     args = p.parse_args()
     c = {key: (args.config.resolve().parent / Path(val).expanduser()).resolve()
          for key, val in json.loads(args.config.read_text(encoding="utf-8-sig")).items()}
@@ -155,13 +152,13 @@ def run():
     tree = c["root_tree"]
     require(not dest.exists() and not dest.is_relative_to(tree), "choose a new directory outside root")
     files = collect(args.source)
-    if not args.audio:
-        files = {k: v for k, v in files.items() if not AUDIO.fullmatch(k)}
+    if args.audio:
+        adsp.check(args.audio)
     for name in GPU | OPTIONAL | {IRIS}:
         for path in (tree / "fw" / name, c["userland_tree"] / "firmware-gen8" / name):
             if name not in files and path.is_file() and not path.is_symlink():
                 files[name] = read(path)
-    validate(files, args.audio)
+    validate(files)
     require((tree / "fw").is_dir() and not (tree / "fw").is_symlink(), "need real root/fw")
     require(not any(AUDIO.fullmatch(x.name) for x in (tree / "fw").iterdir()),
             "use a clean staging tree without old ADSP files")
@@ -183,7 +180,7 @@ def run():
         for name in ("root.apfs", "firmware.json"):
             (work / name).rename(dest / name)
     print("verified", len(files), "files in", dest)
-    print("ADSP:", "segments included, untested" if args.audio else "not included")
+    print("ADSP:", "checked separately" if args.audio else "not checked")
     print("optional files absent:", sorted(OPTIONAL.difference(files)))
 
 

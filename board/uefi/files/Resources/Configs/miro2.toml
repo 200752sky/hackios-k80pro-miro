@@ -1,0 +1,30 @@
+#
+# Boot Shim Configs
+#
+[boot_shim]
+requires_kernel_header = true
+
+#
+# UEFI FD Configs
+#
+# 0xA7000000..0xA7900000 is free in miro's live device tree (checked against
+# all 49 reserved-memory ranges); same window dada and peridot use.
+#
+[uefi_fd]
+base = 0xA7100000
+size = 0x300000
+
+#
+# Android Boot Image Kernel Configs
+#
+[boot_image_kernel]
+kernel_compression = "gzip"
+append_dtb         = true
+
+#
+# Android Boot Image Configs
+#
+# miro's stock boot.img is header v4 (verified on the pulled boot_a image).
+#
+[boot_image]
+header_version = 4

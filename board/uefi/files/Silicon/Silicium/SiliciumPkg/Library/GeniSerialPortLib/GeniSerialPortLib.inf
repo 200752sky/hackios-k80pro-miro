@@ -1,0 +1,31 @@
+## @file
+#  GENI (QUP) UART SerialPortLib for Qualcomm SM8750 debug console.
+#
+#  Register offsets come from Linux include/linux/soc/qcom/geni-se.h and
+#  drivers/tty/serial/qcom_geni_serial.c.
+#
+#  The SE clock is assumed to be left programmed by the bootloader (ABL uses
+#  the same UART for its own console). Verify with a 1.8 V USB-TTL adapter.
+##
+[Defines]
+  INF_VERSION                    = 0x0001001A
+  BASE_NAME                      = GeniSerialPortLib
+  FILE_GUID                      = 6D3B7A21-4C5E-4F10-9A2B-71E0C3D4F5A6
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = SerialPortLib
+
+[Sources]
+  GeniSerialPortLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  IoLib
+  DebugLib
+
+[Pcd]
+  gEfiMdeModulePkgTokenSpaceGuid.PcdSerialRegisterBase

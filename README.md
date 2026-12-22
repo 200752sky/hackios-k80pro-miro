@@ -1,5 +1,7 @@
 # REDMI K80 Pro（`miro`）运行 iOS 26 · 实验性移植仓库
 
+[miro2 UEFI 工程](board/uefi/README.md) · [ADSP 音频固件提取](docs/FIRMWARE.md#adsp-音频固件)
+
 [本机固件提取、相机模式表生成与根盘集成](docs/FIRMWARE.md)
 
 本仓库记录在 REDMI K80 Pro（SM8750）上运行 HackiOS 的板级适配、补丁、验证与已知限制。当前为实验版本，仅源码、补丁和文档，不分发 iOS 系统文件或厂商固件。

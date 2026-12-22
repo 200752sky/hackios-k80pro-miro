@@ -1,0 +1,14 @@
+## @file
+#  miro test: the HackiOS resident loader in place of the UniXNU application.
+#  UniXNUDxe starts this FV application by the same FILE_GUID as before.
+##
+
+[Defines]
+  INF_VERSION    = 0x00010019
+  BASE_NAME      = UniXNU
+  FILE_GUID      = 9B665204-A133-47A2-9396-9E2B370A4E25
+  MODULE_TYPE    = UEFI_APPLICATION
+  VERSION_STRING = 0.1
+
+[Binaries.AARCH64]
+  PE32|loader-phone.efi|*

@@ -1,5 +1,7 @@
 # 在主机上构建 K80 Pro（miro）镜像
 
+[miro2 UEFI 工程](board/uefi/README.md) · [ADSP 音频固件提取](docs/FIRMWARE.md#adsp-音频固件)
+
 [本机固件提取、相机模式表生成与根盘集成](docs/FIRMWARE.md)
 
 目标为 SM8750、iOS 26.6.2（23G90）。本页区分两条路线。手中已有同机型的完整启动包，可直接走第一条验证封装。需要修改内核或用户态时走第二条。命令在仓库根目录执行，均不访问手机。
@@ -81,7 +83,7 @@ python3 scripts/rebuild_root_apfs.py "$b/hackios-xnu-userland/tools/apfs" \
   --file /lib/AnnibaleMetal.bundle/AnnibaleMetal="$b/out/media/AnnibaleMetal"
 ```
 
-将 `root` 指向 `./candidate.apfs` 并把 `out` 换到新目录。依次执行第一条路线的 verify、xnup、boot。若从未拆过包，需自行提供匹配的 cmdline、rdimage、UEFI 和 reference。仓库不含完整 UEFI 工程。
+将 `root` 指向 `./candidate.apfs` 并把 `out` 换到新目录。依次执行第一条路线的 verify、xnup、boot。若从未拆过包，需自行提供匹配的 cmdline、rdimage、UEFI 和 reference。UEFI 请按 [miro2 工程说明](board/uefi/README.md) 准备。
 
 ### 3. 从原始材料生成系统卷和根盘
 
