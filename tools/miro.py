@@ -16,6 +16,7 @@ import zlib
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 from root_apfs import payload, read, require, verify
+from check_system import inspect as check_system
 
 SALT = "7c9ecc459dde9a87c1fd9d8c0227cee1957ac8cde7f9d6cbe9aba4a3cbf6f91d"
 SIZE = 96 * 1024**2
@@ -173,14 +174,16 @@ def build(c, kind):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("config", type=Path)
-    p.add_argument("action", choices=["root", "system", "xnup", "boot", "verify", "fetch", "stage", "media", "split", "kernel"])
+    p.add_argument("action", choices=["root", "system", "xnup", "boot", "verify", "fetch", "stage", "media", "split", "kernel", "check-system"])
     p.add_argument("--image", type=Path)
     args = p.parse_args()
     base = args.config.resolve().parent
     c = {k: (base / Path(v).expanduser()).resolve() for k, v in json.loads(
         args.config.read_text(encoding="utf-8-sig")).items()}
     action = args.action
-    if action == "split":
+    if action == "check-system":
+        check_system(args.image or c["out"] / "system.apfs", c["userland_tree"] / "tools/apfs")
+    elif action == "split":
         require(args.image is not None, "split requires --image")
         split(c, args.image)
     elif action == "kernel":
@@ -207,8 +210,11 @@ def main():
             subprocess.run(["bash", user / "ios26/fetch.sh"], env=env, check=True)
         else:
             require((user / "ios26/system.manifest").is_file(), "run fetch first")
+            for name in ("root26.apfs", "system26.apfs"):
+                require(not (user / "userland" / name).exists(), "move previous output first: " + name)
             env.update(SYSTEM="1", COMPILE_ONLY="", FLASHBOOT_ONLY="")
             subprocess.run(["bash", user / "userland/build.sh"], env=env, check=True)
+            check_system(user / "userland/system26.apfs", user / "tools/apfs")
             for f in ("root26.apfs", "system26.apfs"):
                 report(user / "userland" / f)
     else:

@@ -93,6 +93,18 @@ python3 scripts/rebuild_root_apfs.py "$b/hackios-xnu-userland/tools/apfs" \
 
 完整的 K80 Pro 预置资源、应用和本机固件未随仓库发布。上游默认配置不能保证还原实机全部功能。系统卷制作和已有设备的数据迁移是两个独立步骤。
 
+## 校验已有的 System 卷
+
+完成源码准备后可以只读检查已有系统镜像。省略 `--image` 时读取配置中的 `out/system.apfs`。
+
+```sh
+python3 tools/miro.py "$cfg" check-system --image /path/to/system26.apfs
+```
+
+检查单一 System 卷、SystemVersion.plist 中的 iPhone OS 26.6.2 和 23G90、挂载点、两个可执行的 launchd 文件以及 arm64e 主缓存。上游 stage 完成后自动执行同一检查。运行 stage 前请将旧 root26.apfs 和 system26.apfs 移到备份目录。
+
+已用现有 11,076,562,944 字节的 23G90 镜像验证读取，卷内记录 243,890 个文件。另用 annibale 根盘验证了卷类型错误时会停止。文件数量仅供参考。布局检查不能证明所有子缓存、文件内容和签名完整，也不能代替实机启动。
+
 ## 回归检查
 
 ```sh
