@@ -2,6 +2,12 @@
 
 This repository records board adaptation, patches, validation and known limitations for running HackiOS on REDMI K80 Pro (SM8750). It is experimental and contains source, patches and documentation only; it does not distribute iOS system files or vendor firmware.
 
+## Build and recovery
+
+[Build guide](BUILD.md) · [Installation, backups, dual boot and recovery](INSTALL.md) · [Source and validation notes](patches-local/current-20261222/README.md) (Chinese)
+
+Repacking the original components reproduced the original boot image byte for byte. The rebuilt kernel and media components still need device testing. First installation and full System volume generation remain unverified.
+
 ## Ask an AI agent to guide you
 
 If you use an AI coding assistant, send this one line:

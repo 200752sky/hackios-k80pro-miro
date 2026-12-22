@@ -1,0 +1,5 @@
+tools/*.py text eol=lf
+tools/*.sh text eol=lf
+patches-local/current-20261222/** text eol=lf
+# Context lines in unified diffs have a compulsory leading space.
+patches-local/current-20261222/*.patch whitespace=-blank-at-eol,-space-before-tab,-blank-at-eof

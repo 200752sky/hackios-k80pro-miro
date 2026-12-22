@@ -1,0 +1,1791 @@
+--- a/xnu/files/iokit/Kernel/MiniFramebufferUserClient.inc
++++ b/xnu/files/iokit/Kernel/MiniFramebufferUserClient.inc
+@@ -375,6 +375,8 @@
+ /* Metal's step 2 reads exactly these two, in this order, off this service (docs/metal.md 1). */
+ #define kAcceleratorPluginNameKey      "MetalPluginName"
+ #define kAcceleratorPluginClassNameKey "MetalPluginClassName"
++/* OpenGLES composes /System/Library/Extensions/<name>.bundle/<name> from this one. */
++#define kAcceleratorGLESMetalBundleNameKey "IOGLESMetalBundleName"
+ 
+ static bool gAcceleratorTakesProperties;        /* boot-arg metal=1 */
+ 
+@@ -494,6 +496,7 @@
+ 		if (gAcceleratorTakesProperties && metal_native != 0) {
+ 			accelerator->setProperty(kAcceleratorPluginNameKey, "AnnibaleMetal");
+ 			accelerator->setProperty(kAcceleratorPluginClassNameKey, "AnnibaleMetalDevice");
++			accelerator->setProperty(kAcceleratorGLESMetalBundleNameKey, "AppleMetalGLRenderer");
+ 		}
+ 		accelerator->registerService();
+ 		if (gAcceleratorTakesProperties) {
+--- a/xnu/files/iokit/Kernel/AnnibaleGPUWait.inc
++++ b/xnu/files/iokit/Kernel/AnnibaleGPUWait.inc
+@@ -70,6 +70,8 @@
+ 	 * A faulted wait or a multi-second wait whose retired timestamp and CP IB1/IB2 progress
+ 	 * stood still for GPU_STALL_MS triggers diagnostics and, with gpu_recover=1, resets the core.
+ 	 */
++	if (milliseconds >= 1000 && !annibale_gpu_done(fence))
++		IOLog("AnnibaleGPU: DBG gpuWait stop fence=%u ms=%llu reported=%d ready=%d wasReady=%d slotHealthy=%d wasSlotHealthy=%d\n", fence, milliseconds, gGPUReported, annibale_gpu_ready(), wasReady, annibale_gpu_context_healthy((int32_t)stallSlot), wasSlotHealthy);
+ 	if (stallSlot >= 1 && wasSlotHealthy && !gGPUReported && annibale_gpu_ready() &&
+ 	    !annibale_gpu_context_healthy((int32_t)stallSlot)) {
+ 		*st = {};
+--- a/xnu/files/iokit/Kernel/MiniFramebufferDCS.inc
++++ b/xnu/files/iokit/Kernel/MiniFramebufferDCS.inc
+@@ -1,6 +1,6 @@
+ /*
+  * The panel's own brightness, DCS 0x51 over DSI0, for the brightness iOS asks for
+- * (MiniAppleARMBacklight.cpp turns IOMFBBrightnessLevel into a panel value of 5 to 0x1a5e).
++ * (MiniAppleARMBacklight.cpp turns IOMFBBrightnessLevel into a panel value of 15 to 0x1554).
+  *
+  * Boot-arg fb_dcs, DCS_DEFAULT without it:
+  *   1  read only: DSI0's registers as the loader left them, and INTF1's frame count over 100 ms
+@@ -93,9 +93,9 @@
+ #define DSI_390_FIFO_CLEAR      0x2u
+ #define DSI_INTF_FRAME_COUNT    0xac
+ 
+-#define DCS_PANEL_MIN           5u              /* qcom,mdss-dsi-bl-min-level */
+-#define DCS_PANEL_MAX           0x1a5eu         /* mi,mdss-fac-brightness-max-level: above it taken as high brightness */
+-#define DCS_TEST_LEVEL          0x35au          /* qcom,mdss-brightness-init-level */
++#define DCS_PANEL_MIN           15u             /* K80 qcom,mdss-dsi-bl-min-level = 0x0f */
++#define DCS_PANEL_MAX           0x1554u         /* K80 mi,mdss-fac-brightness-max-level: above it taken as high brightness */
++#define DCS_TEST_LEVEL          0x266u          /* K80 qcom,mdss-brightness-init-level */
+ #define DCS_TEST_OTHER          0x200u
+ #define DCS_PERIOD_US           8333u           /* one refresh at 120 Hz (qcom,mdss-dsi-panel-framerate) */
+ #define DCS_IDLE_POLLS          200u            /* x 100 us */
+--- a/xnu/files/iokit/Kernel/MiniAppleARMBacklight.cpp
++++ b/xnu/files/iokit/Kernel/MiniAppleARMBacklight.cpp
+@@ -39,12 +39,13 @@
+ /*
+  * brightness: the panel's own range, from its minimum (qcom,mdss-dsi-bl-min-level) to its factory
+  * ceiling (mi,mdss-fac-brightness-max-level; what is above it is taken to be high brightness, inferred).
++ * K80 panel (miro): minimum 0x0f, factory ceiling 0x1554 (the DT's raw bl-max-level 0x3fff is wider).
+  * BrightnessMilliNits: what CoreBrightness assumes of a display without calibration, 5 to 400 nits
+  * (inferred). The two are mapped onto each other linearly. Both start at their maximum, as the picture
+  * does: not darkened.
+  */
+-#define kBLValueMin             5u
+-#define kBLValueMax             0x1a5eu
++#define kBLValueMin             15u
++#define kBLValueMax             0x1554u
+ #define kBLMilliNitsMin         5000u
+ #define kBLMilliNitsMax         400000u
+ #define kBLLevelFull            1024u
+--- a/xnu/files/iokit/Kernel/AnnibaleGPUMemory.inc
++++ b/xnu/files/iokit/Kernel/AnnibaleGPUMemory.inc
+@@ -59,7 +59,11 @@
+ static bool
+ gpuReleaseMapping(uint64_t address, uint64_t size)
+ {
+-	if (gGPUReported || !annibale_gpu_ready() || !annibale_gpu_unmap(address, size)) {
++	bool ready = annibale_gpu_ready();
++	bool unmap = ready ? annibale_gpu_unmap(address, size) : false;
++	if (gGPUReported || !ready || !unmap) {
++		if (!gGPUReported)
++			IOLog("AnnibaleGPU: DBG releaseMapping failed addr %#llx size %llu ready=%d unmap=%d\n", address, size, ready, unmap);
+ 		gGPUReported = true;
+ 		return false;
+ 	}
+@@ -115,6 +119,8 @@
+ 		    keep(b->memory, b->address, b->size, b->flags, garbage)) {
+ 			b->memory = NULL;
+ 		} else if (busy || !gpuReleaseMapping(b->address, b->size)) {
++			if (!gGPUReported)
++				IOLog("AnnibaleGPU: DBG latch at freeBuffer addr %#llx size %llu busy=%d last=%u ready=%d left=%u count=%u\n", b->address, b->size, busy, last, annibale_gpu_ready(), fLeftCount, fBufferCount);
+ 			gGPUReported = true;
+ 			IOLog("AnnibaleGPU: retaining %llu bytes until reset after unconfirmed completion or unmap\n", b->size);
+ 			return;
+--- a/xnu/files/bsd/sys/annibale_camera.h
++++ b/xnu/files/bsd/sys/annibale_camera.h
+@@ -91,8 +91,8 @@
+ 
+ /* Little-endian profile: header, up/down power entries, then init/mode/on/off registers. */
+ #define ANNIBALE_CAMERA_PROFILE_MAGIC "RWCTAB03"
+-#define ANNIBALE_CAMERA_FRONT_PROFILE_BYTES 6440u
+-#define ANNIBALE_CAMERA_BACK_PROFILE_BYTES 16136u
++#define ANNIBALE_CAMERA_FRONT_PROFILE_BYTES 6824u
++#define ANNIBALE_CAMERA_BACK_PROFILE_BYTES 16004u
+ struct annibale_camera_profile {
+ 	char magic[8];
+ 	uint32_t bytes, sensor, mode;
+--- a/xnu/files/bsd/miscfs/apfs/apfs_vfsops.c
++++ b/xnu/files/bsd/miscfs/apfs/apfs_vfsops.c
+@@ -36,7 +36,8 @@
+ /*
+  * The device, as apfs_lib wants it.  Offsets and lengths are whole container blocks, and
+  * a container block is a multiple of the device's block size (both are powers of two and
+- * the container's is at least 4096), so every read lines up.
++ * the container's is at least 4096), so every read lines up. The mount pins the device's
++ * identity. Use vnode_get for each operation since mount-time reads already hold an iocount.
+  */
+ struct apfs_devctx {
+ 	vnode_t  dc_devvp;
+@@ -54,17 +55,21 @@
+ 	if ((off % dc->dc_devblock) != 0) {
+ 		return EINVAL;
+ 	}
++	int error = vnode_get(dc->dc_devvp);
++	if (error) {
++		return error;
++	}
+ 	while (len > 0) {
+ 		buf_t bp = NULL;
+ 		size_t chunk = len < APFS_META_CHUNK ? len : APFS_META_CHUNK;
+-		int error = (int)buf_meta_bread(dc->dc_devvp,
++		error = (int)buf_meta_bread(dc->dc_devvp,
+ 		    (daddr64_t)(off / dc->dc_devblock), APFS_META_CHUNK, NOCRED, &bp);
+ 
+ 		if (error) {
+ 			if (bp != NULL) {
+ 				buf_brelse(bp);
+ 			}
+-			return error;
++			break;
+ 		}
+ 		memcpy(out, (const void *)buf_dataptr(bp), chunk);
+ 		/*
+@@ -78,7 +83,8 @@
+ 		off += chunk;
+ 		len -= chunk;
+ 	}
+-	return 0;
++	vnode_put(dc->dc_devvp);
++	return error;
+ }
+ /*
+  * A file's contents, straight into the caller's memory: one buffer header of our own and
+@@ -98,13 +104,17 @@
+ 	if ((off % dc->dc_devblock) != 0 || (len % dc->dc_devblock) != 0) {
+ 		return EINVAL;
+ 	}
++	int error = vnode_get(dc->dc_devvp);
++	if (error) {
++		return error;
++	}
+ 	while (len > 0) {
+ 		size_t n = len < APFS_DATA_MAX ? len : APFS_DATA_MAX;
+ 		buf_t bp = buf_alloc(dc->dc_devvp);
+-		int error;
+ 
+ 		if (bp == NULL) {
+-			return ENOMEM;
++			error = ENOMEM;
++			break;
+ 		}
+ 		buf_reset(bp, B_READ);
+ 		buf_setblkno(bp, (daddr64_t)(off / dc->dc_devblock));
+@@ -121,13 +131,14 @@
+ 		}
+ 		buf_free(bp);
+ 		if (error) {
+-			return error;
++			break;
+ 		}
+ 		out += n;
+ 		off += n;
+ 		len -= n;
+ 	}
+-	return 0;
++	vnode_put(dc->dc_devvp);
++	return error;
+ }
+ 
+ /* ------------------------------------------------------------- where the time goes */
+--- a/xnu/files/bsd/miscfs/apfs/apfs_vfsops_mount.inc
++++ b/xnu/files/bsd/miscfs/apfs/apfs_vfsops_mount.inc
+@@ -309,8 +309,8 @@
+  * The block device at path, opened with mode.  *shared: it was mounted already -- by us,
+  * another container of it (the root's RAM disk and the cryptex after the boot volume) -- and
+  * is read through as it is open, not opened again; anything else mounted on a device stays
+- * EBUSY.  On success the iocount from the lookup is the caller's, kept for as long as the
+- * volume is in use, and the device is closed again (unless shared) when it no longer is.
++ * EBUSY.  Each mount keeps a usecount, including shared mounts. Drop the lookup iocount
++ * after setup: shutdown can drain devfs before the system volume is unmounted.
+  */
+ static int
+ apfs_open_device(const char *path, int mode, vfs_context_t ctx, vnode_t *vpp, bool *shared)
+@@ -321,6 +321,9 @@
+ 	*shared = false;
+ 	if (error == 0 && !vnode_isblk(vp)) {
+ 		error = ENOTBLK;
++	}
++	if (error == 0) {
++		error = vnode_ref(vp);
+ 	}
+ 	if (error == 0) {
+ 		error = VNOP_OPEN(vp, mode, ctx);
+@@ -328,6 +331,9 @@
+ 			*shared = true;
+ 			error = 0;
+ 		}
++		if (error != 0) {
++			vnode_rele(vp);
++		}
+ 	}
+ 	if (error != 0 && vp != NULLVP) {
+ 		vnode_put(vp);
+@@ -335,6 +341,16 @@
+ 	}
+ 	*vpp = vp;
+ 	return error;
++}
++
++/* The caller holds an iocount. spec_close checks the remaining users of the device. */
++static void
++apfs_close_device(vnode_t vp, int mode, vfs_context_t ctx, bool shared)
++{
++	vnode_rele(vp);
++	if (!shared) {
++		(void)VNOP_CLOSE(vp, mode, ctx);
++	}
+ }
+ 
+ /*
+@@ -409,11 +425,9 @@
+ 					snprintf(vfs_statfs(mp)->f_mntfromname, MAXPATHLEN, "%s%s", path, opts);
+ 				}
+ 			} else {
+-				if (!shared) {
+-					(void)VNOP_CLOSE(vp, mode, ctx);
+-				}
+-				vnode_put(vp);
+-			}
++				apfs_close_device(vp, mode, ctx, shared);
++			}
++			vnode_put(vp);
+ 		}
+ 	}
+ 	kfree_data(path, MAXPATHLEN);
+@@ -436,9 +450,8 @@
+ 	}
+ 	lck_mtx_unlock(&apfs_pool_lock);
+ 	if (am->am_owns_devvp && am->am_devvp != NULLVP) {
+-		if (!am->am_shares_devvp) {
+-			(void)VNOP_CLOSE(am->am_devvp, am->am_open_mode, ctx);
+-		}
++		vnode_getalways(am->am_devvp);
++		apfs_close_device(am->am_devvp, am->am_open_mode, ctx, am->am_shares_devvp);
+ 		vnode_put(am->am_devvp);
+ 	}
+ 	apfs_free_mount(am);
+--- a/xnu/files/bsd/miscfs/apfs/apfs_vnops_write.inc
++++ b/xnu/files/bsd/miscfs/apfs/apfs_vnops_write.inc
+@@ -315,11 +315,20 @@
+ {
+ 	buf_t bp = ap->a_bp;
+ 	struct apfs_mount *am = APFS_VP_MOUNT(buf_vnode(bp));
+-
++	vnode_t devvp = am->am_devvp;
++	int error = vnode_get(devvp);
++
++	if (error) {
++		buf_seterror(bp, error);
++		buf_biodone(bp);
++		return error;
++	}
+ 	if (!(buf_flags(bp) & B_READ) && apfs_wtx_of(am) != NULL) {
+ 		apfs_wio_start(am, bp);
+ 	}
+-	return buf_strategy(am->am_devvp, ap);
++	error = buf_strategy(devvp, ap);
++	vnode_put(devvp);
++	return error;
+ }
+ 
+ static int
+--- a/xnu/files/bsd/miscfs/apfs/apfs.h
++++ b/xnu/files/bsd/miscfs/apfs/apfs.h
+@@ -70,7 +70,7 @@
+ 	struct apfs_nx     am_nx;
+ 	struct apfs_vol    am_vol;
+ 	uint32_t           am_devblock;
+-	bool               am_owns_devvp;  /* we opened it, so we close it */
++	bool               am_owns_devvp;  /* holds a usecount; mountroot borrows its device from VFS */
+ 	bool               am_shares_devvp; /* another container of a device one of ours has open: not opened again */
+ 	int                am_open_mode;    /* FREAD, or FREAD | FWRITE for a writable mount */
+ 	dev_t              am_rdev;         /* the device, for those other containers to find (apfs_mounts) */
+--- a/xnu/files/bsd/miscfs/apfs/apfs_vfsops_write.inc
++++ b/xnu/files/bsd/miscfs/apfs/apfs_vfsops_write.inc
+@@ -73,13 +73,17 @@
+ 	if ((off % dc->dc_devblock) != 0 || (len % dc->dc_devblock) != 0) {
+ 		return EINVAL;
+ 	}
++	int error = vnode_get(dc->dc_devvp);
++	if (error) {
++		return error;
++	}
+ 	while (len > 0) {
+ 		size_t n = len < APFS_DATA_MAX ? len : APFS_DATA_MAX;
+ 		buf_t bp = buf_alloc(dc->dc_devvp);
+-		int error;
+ 
+ 		if (bp == NULL) {
+-			return ENOMEM;
++			error = ENOMEM;
++			break;
+ 		}
+ 		buf_reset(bp, B_WRITE);
+ 		buf_setblkno(bp, (daddr64_t)(off / dc->dc_devblock));
+@@ -96,13 +100,14 @@
+ 		}
+ 		buf_free(bp);
+ 		if (error) {
+-			return error;
++			break;
+ 		}
+ 		in += n;
+ 		off += n;
+ 		len -= n;
+ 	}
+-	return 0;
++	vnode_put(dc->dc_devvp);
++	return error;
+ }
+ 
+ /* What the device has been sent is on the medium: the commit's barriers. */
+@@ -110,7 +115,12 @@
+ apfs_dev_flush(void *ctx)
+ {
+ 	struct apfs_devctx *dc = ctx;
+-	int error = VNOP_IOCTL(dc->dc_devvp, DKIOCSYNCHRONIZECACHE, NULL, FWRITE, vfs_context_kernel());
++	int error = vnode_get(dc->dc_devvp);
++	if (error) {
++		return error;
++	}
++	error = VNOP_IOCTL(dc->dc_devvp, DKIOCSYNCHRONIZECACHE, NULL, FWRITE, vfs_context_kernel());
++	vnode_put(dc->dc_devvp);
+ 
+ 	return (error == ENOTTY || error == ENOTSUP) ? 0 : error;
+ }
+--- a/xnu/files/bsd/miscfs/apfs/apfs_graft.inc
++++ b/xnu/files/bsd/miscfs/apfs/apfs_graft.inc
+@@ -117,9 +117,7 @@
+ 	}
+ 	error = apfs_volume_open(host->am_mp, devvp, ctx, container, volume, true, &am, &dc);
+ 	if (error != 0) {
+-		if (!shared) {
+-			(void)VNOP_CLOSE(devvp, FREAD, ctx);
+-		}
++		apfs_close_device(devvp, FREAD, ctx, shared);
+ 		vnode_put(devvp);
+ 		return error;
+ 	}
+@@ -127,6 +125,7 @@
+ 	am->am_shares_devvp = shared;
+ 	am->am_open_mode = FREAD;
+ 	am->am_rdev = vnode_specrdev(devvp);
++	vnode_put(devvp);
+ 	g = kalloc_type(struct apfs_graft, Z_WAITOK | Z_ZERO);
+ 	if (g == NULL) {
+ 		apfs_volume_close(am, ctx);
+--- a/xnu/files/bsd/dev/annibale/annibale_sta.c
++++ b/xnu/files/bsd/dev/annibale/annibale_sta.c
+@@ -443,8 +443,8 @@
+ 	}
+ 	bzero(&standing, sizeof(standing));     /* (whoever asks for a network now has the say) */
+ 	asked_join_what = *what;
++	/* sta_runs gives the join priority; wifid still expects each accepted scan to complete. */
+ 	asked_join = true;
+-	asked_scans_count = 0;
+ 	asked_leave = false;
+ 	lck_mtx_unlock(&sta_lock);
+ 	thread_wakeup((event_t)&sta_ops);
+--- a/xnu/files/bsd/dev/annibale/annibale_camera_clock.inc
++++ b/xnu/files/bsd/dev/annibale/annibale_camera_clock.inc
+@@ -16,12 +16,24 @@
+ #define CAM_PLL_LOCK             (1u << 31)
+ #define CAM_PLL_VOTE_RUN         (1u << 25)
+ #define CAM_RCG_FIELDS           (0x1fu | (7u << 8) | (3u << 12) | (1u << 20))
+-#define CAMCC_PHY3_TIMER_CMD     0x10064u
+-#define CAMCC_PHY3_TIMER_CBCR    0x1007cu
+-#define CAMCC_PHY3_RX_CBCR       0x10080u
++#define CAMCC_PHY1_TIMER_CMD     0x10024u    /* K80 Pro wide: csiphy1 */
++#define CAMCC_PHY1_TIMER_CBCR    0x1003cu
++#define CAMCC_PHY1_RX_CBCR       0x10040u
+ #define CAMCC_PHY4_TIMER_CMD     0x10084u
+ #define CAMCC_PHY4_TIMER_CBCR    0x1009cu
+ #define CAMCC_PHY4_RX_CBCR       0x100a0u
++#define CAMCC_TFE2_CLK_SRC_CMD          0x11100u
++#define CAMCC_TFE2_MAIN_CBCR            0x11118u
++#define CAMCC_CAMNOC_RT_TFE2_MAIN_CBCR  0x11128u
++#define CAMCC_TFE2_BAYER_CBCR           0x1112cu
++#define CAMCC_CAMNOC_RT_TFE2_BAYER_CBCR 0x1113cu
++#define CAMCC_TFE2_MAIN_FAST_AHB_CBCR   0x11148u
++#define CAMCC_TFE2_BAYER_FAST_AHB_CBCR  0x1114cu
++#define CAMCC_TFE2_GDSC                 0x110ecu
++#define CAMCC_TFE2_CFG_GDSCR            0x110f0u
++#define CAMCC_CSID_CLK_SRC_CMD           0x112c0u   /* full CSID clock source RCG (PLL0 main /4) */
++#define CAMCC_CSID_CBCR                 0x112d8u   /* full CSID2 clock; must be on before CSID2 register access */
++#define CAMCC_CSID_CSIPHY_RX_CBCR       0x10020u   /* full CSID CSIPHY RX clock (wide CPHY path) */
+ 
+ static bool cam_native_clocks_owned, cam_native_pll_changed, cam_crm_failed;
+ static uint32_t cam_native_phy_supplies;
+@@ -114,6 +126,98 @@
+ 	return true;
+ }
+ 
++static bool
++cam_native_pll5_enable(void)
++{
++	const uint32_t o = 0x5000u;
++	uint32_t mode = reg_rd(camcc_base, o);
++	if ((mode & CAM_PLL_LOCK) != 0 && (mode & 1u) != 0) {
++		return true;
++	}
++	reg_wr(camcc_base, o, mode & ~1u);
++	reg_wr(camcc_base, o + 4u, 0);
++	reg_wr(camcc_base, o + 0x10u, 0x44440032u);  /* L=0x32, cal L=0x44: 480 MHz out_even */
++	reg_wr(camcc_base, o + 0x14u, 0x0000u);       /* alpha=0 -> 480 MHz out_even */
++	reg_wr(camcc_base, o + 0x20u, 0x19660387u);
++	reg_wr(camcc_base, o + 0x24u, 0x098060a0u);
++	reg_wr(camcc_base, o + 0x28u, 0xb416cb20u);
++	reg_wr(camcc_base, o + 0x18u, 0x0407u);       /* user_ctl=0x400 | run/lock bits */
++	reg_wr(camcc_base, o + 0x1cu, 2u);
++	reg_wr(camcc_base, o + 0x2cu, 0);
++	reg_wr(camcc_base, o + 0x30u, 0);
++	reg_wr(camcc_base, o, (mode & ~1u) | 4u);
++	reg_wr(camcc_base, o + 4u, 1u);
++	if (!cam_poll(camcc_base, o, CAM_PLL_LOCK, CAM_PLL_LOCK, 5000u)) {
++		say("TFE2: PLL5 did not lock\n");
++		return false;
++	}
++	reg_wr(camcc_base, o, reg_rd(camcc_base, o) | 1u);
++	return true;
++}
++
++static bool
++cam_native_tfe2_clocks_up(void)
++{
++	if (!cam_native_pll5_enable()) {
++		return false;
++	}
++	if (!cam_native_rcg_write(camcc_base, CAMCC_TFE2_CLK_SRC_CMD,
++	    (1u << 20) | (6u << 8) | 0u, 0u)) {
++		say("TFE2: clock source failed\n");
++		return false;
++	}
++	reg_wr(camcc_base, CAMCC_TFE2_CFG_GDSCR, reg_rd(camcc_base, CAMCC_TFE2_CFG_GDSCR) | 0x3e00000u);
++	reg_wr(camcc_base, CAMCC_TFE2_GDSC, reg_rd(camcc_base, CAMCC_TFE2_GDSC) & ~GDSC_SW_COLLAPSE);
++	bool on = false;
++	for (uint32_t i = 0; i < 5000; i++) {
++		if ((reg_rd(camcc_base, CAMCC_TFE2_GDSC) & GDSC_PWR_ON) ||
++		    (reg_rd(camcc_base, CAMCC_TFE2_CFG_GDSCR) & CFG_GDSCR_PWR_ON)) {
++			on = true;
++			break;
++		}
++		delay_for_interval(10, NSEC_PER_USEC);
++	}
++	if (!on) {
++		say("TFE2: GDSC did not power on\n");
++		return false;
++	}
++	static const uint32_t tfe2_branches[] = {
++		CAMCC_TFE2_MAIN_CBCR, CAMCC_CAMNOC_RT_TFE2_MAIN_CBCR,
++		CAMCC_TFE2_BAYER_CBCR, CAMCC_CAMNOC_RT_TFE2_BAYER_CBCR,
++		CAMCC_TFE2_MAIN_FAST_AHB_CBCR, CAMCC_TFE2_BAYER_FAST_AHB_CBCR,
++	};
++	/* Full-path CSID2 needs its own CSID clock and CSIPHY RX clock. */
++	if (!cam_native_rcg_write(camcc_base, CAMCC_CSID_CLK_SRC_CMD,
++	    (1u << 20) | (1u << 8) | 3u, 0u)) {
++		say("TFE2: CSID clock source failed\n");
++		return false;
++	}
++	if (!cbcr_enable(camcc_base, CAMCC_CSID_CBCR, true)) {
++		say("TFE2: CSID clock branch failed\n");
++		return false;
++	}
++	if (!cbcr_enable(camcc_base, CAMCC_CSID_CSIPHY_RX_CBCR, true)) {
++		say("TFE2: CSID CSIPHY RX branch failed\n");
++		return false;
++	}
++	for (size_t i = 0; i < sizeof(tfe2_branches) / sizeof(tfe2_branches[0]); i++) {
++		if (!cbcr_enable(camcc_base, tfe2_branches[i], true)) {
++			say("TFE2: branch %#x failed\n", tfe2_branches[i]);
++			return false;
++		}
++	}
++	if (cam_csid2_base == 0) {
++		cam_csid2_base = ml_io_map(CSID2_PHYS, CSID2_SIZE);
++	}
++	if (cam_tfe2_base == 0) {
++		vm_offset_t m = ml_io_map(TFE2_PHYS, TFE2_SIZE);
++		if (m != 0) {
++			cam_tfe2_base = m + TFE2_WM_OFFSET_SHIFT;
++		}
++	}
++	return cam_csid2_base != 0 && cam_tfe2_base != 0;
++}
++
+ /* CRM LUT levels start at 1; level 0 parks the RCG. Native RX parent-map cfg 1 is PLL0 MAIN. */
+ static uint32_t
+ cam_native_rx_level(void)
+@@ -186,9 +290,9 @@
+ 		return false;
+ 	}
+ 	bool back = cam_profile->sensor == 1u;
+-	cam_native_rcgs[4].command = back ? CAMCC_PHY3_TIMER_CMD : CAMCC_PHY4_TIMER_CMD;
+-	cam_native_branches[3] = back ? CAMCC_PHY3_TIMER_CBCR : CAMCC_PHY4_TIMER_CBCR;
+-	cam_native_branches[4] = back ? CAMCC_PHY3_RX_CBCR : CAMCC_PHY4_RX_CBCR;
++	cam_native_rcgs[4].command = back ? CAMCC_PHY1_TIMER_CMD : CAMCC_PHY4_TIMER_CMD;
++	cam_native_branches[3] = back ? CAMCC_PHY1_TIMER_CBCR : CAMCC_PHY4_TIMER_CBCR;
++	cam_native_branches[4] = back ? CAMCC_PHY1_RX_CBCR : CAMCC_PHY4_RX_CBCR;
+ 	for (size_t i = 0; i < sizeof(cam_native_pll_offsets) / sizeof(uint32_t); i++) {
+ 		cam_native_pll_saved[i] = reg_rd(camcc_base, cam_native_pll_offsets[i]);
+ 		if (cam_native_pll_saved[i] == UINT32_MAX) {
+@@ -264,6 +368,10 @@
+ 		}
+ 	}
+ 	cam_ife_lite_clks_on = true;
++	if (back && !cam_native_tfe2_clocks_up()) {
++		return false;
++	}
++	cam_vfe2_path = back;
+ 	return true;
+ }
+ 
+@@ -354,13 +462,14 @@
+ 			break;
+ 		case 2:
+ 			ok = power[i].value == 0 || power[i].value == (back ? 1u : 1200000u);
+-			ok = ok && annibale_rpmh_regulator(back ? "ldoi1" : "ldom1", back ? 1152u : 1200u,
++			/* K80 Pro: pm_v8i_l1 rear cam_vdig is 1.104 V, Android debugfs mode 4 (LPM). */
++			ok = ok && annibale_rpmh_regulator(back ? "ldoi1" : "ldom1", back ? 1104u : 1200u,
+ 			    power[i].value != 0,
+-			    power[i].value != 0 ? ANNIBALE_RPMH_MODE_HPM : ANNIBALE_RPMH_MODE_NONE);
++			    power[i].value != 0 ? (back ? ANNIBALE_RPMH_MODE_LPM : ANNIBALE_RPMH_MODE_HPM) : ANNIBALE_RPMH_MODE_NONE);
+ 			break;
+ 		case 3:
+ 			ok = annibale_rpmh_regulator(back ? "ldob10" : "ldom5", 1800u, power[i].value != 0,
+-			    back && power[i].value != 0 ? ANNIBALE_RPMH_MODE_HPM : ANNIBALE_RPMH_MODE_NONE);
++			    back && power[i].value != 0 ? ANNIBALE_RPMH_MODE_LPM : ANNIBALE_RPMH_MODE_NONE);
+ 			break;
+ 		case 4:
+ 			if (!back) {
+@@ -372,7 +481,7 @@
+ 				break;
+ 			}
+ 			ok = annibale_rpmh_regulator("ldob8", 3104u, power[i].value != 0,
+-			    power[i].value != 0 ? ANNIBALE_RPMH_MODE_HPM : ANNIBALE_RPMH_MODE_NONE);
++			    power[i].value != 0 ? ANNIBALE_RPMH_MODE_LPM : ANNIBALE_RPMH_MODE_NONE);
+ 			if (ok) {
+ 				cam_vaf_powered = power[i].value != 0;
+ 			}
+--- a/xnu/files/bsd/dev/annibale/annibale_image.c
++++ b/xnu/files/bsd/dev/annibale/annibale_image.c
+@@ -23,7 +23,12 @@
+ extern dev_t mdevlookup(int devid);
+ extern int mdevgetkernelrange(dev_t dev, vm_offset_t *base, uint64_t *size);
+ 
++/* Stage 1: the phone's own modem_a (FAT16 image/NAME), K90 v0.2.8 reader. */
++extern bool annibale_ufs_fat16_fw_read(const char *name, uint64_t *size_out,
++    volatile void *dst_buf, uint64_t dst_cap);
++
+ const uint8_t *annibale_image_file(const char *dir, const char *name, uint64_t *size, int *disk_out);
++
+ 
+ /* ---- APFS ---- */
+ 
+@@ -52,6 +57,113 @@
+ 	uint8_t  *data;
+ 	uint64_t  size;
+ } kept[64];
++
++/* ---- FirmwarePack (loader, K90 v0.2.8 firmware reader moved to UEFI) ---- */
++#include <mach/vm_param.h>
++#include <pexpert/pexpert.h>
++#include <pexpert/device_tree.h>
++#include <vm/memory_types.h>
++#include <vm/vm_kern.h>
++extern vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, unsigned int flags);
++#define ANN_FWPACK_MAGIC 0x31504B46u
++struct ann_fwpack_hdr {
++	uint32_t magic;
++	uint16_t version, hdr_size;
++	uint32_t count, names_bytes;
++	uint64_t data_off, total_size;
++};
++struct ann_fwpack_ent {
++	uint32_t name_off;
++	uint32_t flags;
++	uint64_t data_off, size;
++};
++static int fwpack_state;
++static uint8_t *fwpack_base;
++static uint64_t fwpack_bytes;
++
++static int
++annibale_fwpack_init(void)
++{
++	DTEntry mm;
++	const void *prop = NULL;
++	uint32_t prop_size = 0;
++	uint64_t phys = 0, bytes = 0;
++
++	lck_mtx_lock(&image_lock);
++	if (fwpack_state != 0) {
++		int ok = fwpack_state > 0;
++		lck_mtx_unlock(&image_lock);
++		return ok;
++	}
++	fwpack_state = -1;
++	if (SecureDTLookupEntry(NULL, "/chosen/memory-map", &mm) != kSuccess ||
++	    SecureDTGetProperty(mm, "FirmwarePack", &prop, &prop_size) != kSuccess || prop == NULL || prop_size < 16) {
++		lck_mtx_unlock(&image_lock);
++		return 0;
++	}
++	memcpy(&phys, prop, 8);
++	memcpy(&bytes, (const uint8_t *)prop + 8, 8);
++	if ((phys & 4095u) != 0 || bytes < sizeof(struct ann_fwpack_hdr) || bytes > (64ull << 20)) {
++		printf("annibale_image: FirmwarePack range %llx+%llx is not usable\n", (unsigned long long)phys, (unsigned long long)bytes);
++		lck_mtx_unlock(&image_lock);
++		return 0;
++	}
++	vm_size_t mapbytes = (vm_size_t)((bytes + 4095u) & ~4095ull);
++	vm_offset_t va = ml_io_map_unmappable((vm_offset_t)phys, mapbytes, VM_WIMG_DEFAULT);
++	if (va == 0) {
++		printf("annibale_image: FirmwarePack at %llx: cannot map\n", (unsigned long long)phys);
++		lck_mtx_unlock(&image_lock);
++		return 0;
++	}
++	struct ann_fwpack_hdr *h = (struct ann_fwpack_hdr *)va;
++	if (h->magic != ANN_FWPACK_MAGIC || h->version != 1 || h->hdr_size != 32 || h->count == 0 || h->count > 128 ||
++	    h->total_size > bytes || h->names_bytes > h->total_size) {
++		printf("annibale_image: FirmwarePack at %llx: bad header\n", (unsigned long long)phys);
++		lck_mtx_unlock(&image_lock);
++		return 0;
++	}
++	uint64_t names_start = 32 + (uint64_t)h->count * 24;
++	if (names_start > h->total_size || h->names_bytes > h->total_size - names_start ||
++	    h->data_off < names_start + h->names_bytes || h->data_off > h->total_size) {
++		printf("annibale_image: FirmwarePack at %llx: bad directory\n", (unsigned long long)phys);
++		lck_mtx_unlock(&image_lock);
++		return 0;
++	}
++	struct ann_fwpack_ent *e = (struct ann_fwpack_ent *)(va + 32);
++	for (uint32_t i = 0; i < h->count; i++) {
++		if (e[i].name_off < names_start || e[i].name_off >= names_start + h->names_bytes ||
++		    e[i].data_off < h->data_off || e[i].data_off > h->total_size || e[i].size > h->total_size - e[i].data_off) {
++			printf("annibale_image: FirmwarePack at %llx: bad entry %u\n", (unsigned long long)phys, i);
++			lck_mtx_unlock(&image_lock);
++			return 0;
++		}
++	}
++	fwpack_base = (uint8_t *)va;
++	fwpack_bytes = bytes;
++	fwpack_state = 1;
++	printf("annibale_image: FirmwarePack at pa %llx: %u files, %llu bytes\n", (unsigned long long)phys,
++	    (unsigned)h->count, (unsigned long long)bytes);
++	lck_mtx_unlock(&image_lock);
++	return 1;
++}
++
++static const uint8_t *
++annibale_fwpack_get(const char *path, uint64_t *size_out)
++{
++	if (!annibale_fwpack_init()) return NULL;
++	struct ann_fwpack_hdr *h = (struct ann_fwpack_hdr *)fwpack_base;
++	struct ann_fwpack_ent *e = (struct ann_fwpack_ent *)(fwpack_base + 32);
++	for (uint32_t i = 0; i < h->count; i++) {
++		const char *name = (const char *)(fwpack_base + e[i].name_off);
++		if (strcmp(name, path) == 0) {
++			if (size_out != NULL) *size_out = e[i].size;
++			return fwpack_base + e[i].data_off;
++		}
++	}
++	return NULL;
++}
++
++
+ 
+ static const uint8_t *
+ apfs_file(int disk, const uint8_t *base, uint64_t length, const char *dir, const char *name, uint64_t *size)
+@@ -183,5 +295,67 @@
+ 			return data;
+ 		}
+ 	}
++
++	/* FirmwarePack: the loader read the phone's own FAT16 modem_a/bluetooth_a
++	 * firmware (K90 v0.2.8 reader moved to the loader) and names it in
++	 * /chosen/memory-map.  A RAM disk fw/ file still wins above. */
++	if (dir != NULL && name != NULL && strcmp(dir, "fw") == 0) {
++		char fp_path[160];
++		uint64_t fp_size = 0;
++		snprintf(fp_path, sizeof(fp_path), "%s", name);
++		const uint8_t *fp_data = annibale_fwpack_get(fp_path, &fp_size);
++		if (fp_data != NULL) {
++			if (size != NULL) *size = fp_size;
++			if (disk_out != NULL) *disk_out = -2;
++			return fp_data;
++		}
++	}
++
++	/*
++	 * Stage 1: firmware not in the RAM disk's fw/ comes from the phone's own
++	 * modem_a partition (FAT16, image/NAME), read by the K90 v0.2.8 streaming
++	 * reader.  This keeps amss20.bin and the other Wi-Fi firmware out of the
++	 * 55 MiB XNUP payload.  Only "fw/" is looked up here.
++	 */
++	if (dir != NULL && name != NULL && strcmp(dir, "fw") == 0) {
++		uint64_t fsize = 0, got = 0;
++		uint8_t *data = NULL;
++		unsigned i;
++
++		lck_mtx_lock(&image_lock);
++		for (i = 0; i < sizeof(kept) / sizeof(kept[0]) && kept[i].data != NULL; i++) {
++			if (kept[i].disk == -1 && strcmp(kept[i].path, name) == 0) {
++				*size = kept[i].size;
++				lck_mtx_unlock(&image_lock);
++				return kept[i].data;
++			}
++		}
++		lck_mtx_unlock(&image_lock);
++
++		/* size probe: dst_buf NULL, dst_cap 0 (as annibale_tftp.inc does). */
++		if (i < sizeof(kept) / sizeof(kept[0]) &&
++		    annibale_ufs_fat16_fw_read(name, &fsize, NULL, 0) &&
++		    fsize > 0 && fsize <= (256ull << 20)) {
++			data = kalloc_data((vm_size_t)fsize, Z_WAITOK | Z_ZERO);
++			if (data != NULL) {
++				if (annibale_ufs_fat16_fw_read(name, &got, data, fsize) && got == fsize) {
++					lck_mtx_lock(&image_lock);
++					kept[i].disk = -1;       /* -1 marks a UFS-sourced file */
++					strlcpy(kept[i].path, name, sizeof(kept[i].path));
++					kept[i].size = fsize;
++					kept[i].data = data;     /* last: publish only once complete */
++					lck_mtx_unlock(&image_lock);
++					*size = fsize;
++					if (disk_out != NULL) {
++						*disk_out = -1;
++					}
++					printf("annibale_image: %s: %llu bytes from modem_a (UFS FAT16)\n",
++					    name, (unsigned long long)fsize);
++					return data;
++				}
++				kfree_data(data, (vm_size_t)fsize);
++			}
++		}
++	}
+ 	return NULL;
+ }
+--- a/xnu/files/bsd/dev/annibale/annibale_bt_private.h
++++ b/xnu/files/bsd/dev/annibale/annibale_bt_private.h
+@@ -21,6 +21,7 @@
+ #define QCA_BAUDRATE_3200000    0x11
+ 
+ /* clocks, pins and the engine's own checks (protocol, FIFO interface); false after saying why */
++void annibale_bt_uart_bringup_failfast(bool enabled);
+ bool annibale_bt_uart_open(void);
+ /* 8N1, RTS/CTS flow control, BT_BAUD at that oversampling (16 or 32); the receiver started, the buffer emptied */
+ bool annibale_bt_uart_config(uint32_t oversampling);
+--- a/xnu/files/bsd/dev/annibale/annibale_cpufreq.c
++++ b/xnu/files/bsd/dev/annibale/annibale_cpufreq.c
+@@ -14,6 +14,9 @@
+  *   - a touch keeps it at BOOST_MHZ or faster for BOOST_MS;
+  *   - never faster than cpufreq_mhz=N (default CEILING_MHZ) or the sustained frequency the firmware
+  *     gives (its sustained level index names another level: 4320 MHz for 4089.6);
++ *   - a battery-temperature guard from the K90 v0.3.3 thermal policy: battery >= 42 C caps the
++ *     cluster at its boost level (release below 40 C), >= 45 C caps at level 0 (release below
++ *     43 C), using annibale_battery_temperature() with 2 C hysteresis;
+  *   - a thermal limit caps the level, moved a step at a time the way Linux's step_wise thermal
+  *     governor moves a cooling device: one level down each tick that any sensor of the cluster reads
+  *     HOT_TENTHS or more, one level up every RISE_TICKS ticks under RELEASE_TENTHS, held in between;
+@@ -76,11 +79,11 @@
+ #define MAX_LEVELS              32
+ #define MAX_CORES               8
+ 
+-#define TICK_MS                 50
++#define TICK_MS                 10
+ #define DOWN_MS                 200
+ #define BOOST_MS                300
+ #define BOOST_MHZ               2500            /* (2438 on the phone: the desktop's frame times at 3072 were no better) */
+-#define CEILING_MHZ             3100
++#define CEILING_MHZ             0               /* 0: full SCMI level table (3532 / 4320 MHz); override with cpufreq_mhz=N */
+ #define BUSY_TARGET             800             /* thousandths */
+ #define REPORT_MS               30000
+ 
+@@ -88,9 +91,13 @@
+ #define TSENS_VALID             (1u << 21)
+ #define TSENS_STALE_MS          200     /* a reading older than this no longer stands in for a missing one */
+ #define TSENS_SENSORS           15      /* sensors are numbered from 1 and the widest group ends at 14 */
+-#define HOT_TENTHS              700
+-#define RELEASE_TENTHS          650
+-#define CUT_TENTHS              750
++#define HOT_TENTHS              900
++#define RELEASE_TENTHS          820
++#define CUT_TENTHS              950
++#define BATT_WARM_C             42
++#define BATT_WARM_RELEASE_C     40
++#define BATT_HOT_C              45
++#define BATT_HOT_RELEASE_C      43
+ #define RISE_TICKS              4       /* 200 ms a level on the way back up */
+ #define STEP_TENTHS             50      /* a tick-to-tick move of the group maximum this large is counted */
+ #define SWING_TENTHS            100     /* a sensor whose own spread over a window reaches this is counted */
+@@ -122,6 +129,7 @@
+  */
+ static uint64_t wi_frame_at[4][2];
+ static bool governing;
++static uint8_t batt_thermal_state;      /* 0: normal, 1: >=42 C (cap at boost), 2: >=45 C (cap at level 0) */
+ 
+ /* domain N is cluster N, whose sensors are tsens_groups[N]; levels slowest first */
+ static struct {
+@@ -400,9 +408,9 @@
+ 		return;
+ 	}
+ 	attributes = out[0];
+-	ceiling = out[2];
++	ceiling = 0;
+ 	PE_parse_boot_argn("cpufreq_mhz", &cap, sizeof(cap));
+-	if (cap != 0 && (ceiling == 0 || cap * 1000 < ceiling)) {
++	if (cap != 0) {
+ 		ceiling = cap * 1000;
+ 	}
+ 	indexing = entry == 5 && (attributes & PERF_LEVEL_INDEXING);
+@@ -508,6 +516,36 @@
+ 	}
+ }
+ 
++/*
++ * K90 v0.3.3 thermal policy: CPU sensor limits 90/82/95 C (step down / release / cut),
++ * paired with a 42/45 C battery cap (boost / minimum level, 2 C release hysteresis).
++ * With no cpufreq_mhz boot cap the governor reaches the full SCMI table (3532 / 4320 MHz).
++ */
++static uint32_t
++batt_thermal_cap(uint32_t d)
++{
++	__typeof__(perf_domain[0]) *pd = &perf_domain[d];
++	int batt_c = annibale_battery_temperature();
++	uint8_t next = batt_thermal_state;
++
++	if (batt_c > -100) {
++		if (batt_c >= BATT_HOT_C) {
++			next = 2;
++		} else if (batt_c >= BATT_WARM_C) {
++			next = next == 2 && batt_c >= BATT_HOT_RELEASE_C ? 2 : 1;
++		} else if (batt_c < BATT_WARM_RELEASE_C) {
++			next = 0;
++		} else if (next == 2 && batt_c < BATT_HOT_RELEASE_C) {
++			next = 1;
++		}
++		if (next != batt_thermal_state) {
++			batt_thermal_state = next;
++			tell("cpufreq: battery %d C -> thermal cap state %u\n", batt_c, next);
++		}
++	}
++	return batt_thermal_state == 2 ? 0 : batt_thermal_state == 1 ? pd->boost : pd->ceiling;
++}
++
+ /* The level the governor wants for domain d, given its busiest core's thousandths busy. */
+ static uint32_t
+ perf_want(uint32_t d, uint32_t busy, uint64_t now, uint64_t boost_abs, bool valid, int32_t t,
+@@ -515,6 +553,7 @@
+ {
+ 	__typeof__(perf_domain[0]) *pd = &perf_domain[d];
+ 	uint32_t want = 0, khz = (uint32_t)((uint64_t)pd->khz[pd->now] * busy / BUSY_TARGET);
++	uint32_t effective_limit;
+ 	uint64_t touched = os_atomic_load(&touch_at, relaxed);
+ 	bool was_hot = pd->hot;
+ 
+@@ -538,8 +577,9 @@
+ 		pd->limit++;
+ 		pd->cool_ticks = 0;
+ 	}
++	effective_limit = MIN(pd->limit, batt_thermal_cap(d));
+ 	if (mode == 3) {
+-		return pd->limit;
++		return effective_limit;
+ 	}
+ 	while (want < pd->ceiling && pd->khz[want] < khz) {
+ 		want++;
+@@ -550,7 +590,7 @@
+ 	if (overrun_boost && want < pd->ceiling) {
+ 		want = pd->ceiling;
+ 	}
+-	return MIN(want, pd->limit);
++	return MIN(want, effective_limit);
+ }
+ 
+ /*
+@@ -837,7 +877,7 @@
+ 				continue;
+ 			}
+ 			want = perf_want(d, busy[d], now, boost_abs, valid, t, wi_boost, overrun_boost);
+-			if (want > pd->now || pd->limit < pd->now) {
++			if (want > pd->now || pd->limit < pd->now || (batt_thermal_state != 0 && want < pd->now)) {
+ 				pd->low_since = 0;
+ 				perf_go(d, want, now, &level_since[d], boosts);
+ 			} else if (want < pd->now) {
+--- a/xnu/files/bsd/dev/annibale/annibale_camera_native.inc
++++ b/xnu/files/bsd/dev/annibale/annibale_camera_native.inc
+@@ -14,6 +14,19 @@
+  */
+ #include "annibale_camera_clock.inc"
+ #include "annibale_camera_phy.inc"
++
++static bool
++cam_poll_csid(uint32_t offset, uint32_t mask, uint32_t expected, uint32_t us)
++{
++	for (uint32_t i = 0; i < us; i += 10u) {
++		uint32_t v = csid_rd(offset);
++		if (v != UINT32_MAX && (v & mask) == expected) {
++			return true;
++		}
++		delay_for_interval(10, NSEC_PER_USEC);
++	}
++	return false;
++}
+ 
+ #define CAM980_RESET_CONFIG      0x00cu
+ #define CAM980_RESET_COMMAND     0x010u
+@@ -56,7 +69,7 @@
+ #define CAM980_WM_FIFO           0x1798u
+ #define CAM980_BUS_OVERFLOW_CLEAR 0x1260u
+ #define CAM980_BUS_OVERFLOW      0x1268u
+-#define CAM980_RDI0_DONE         2u
++#define CAM980_RDI0_DONE         (cam_vfe2_path ? (1u << 16) : 2u)
+ #define CAM980_PATH_INPUT_EOF    0x200u
+ #define CAM980_RX_FATAL          0x019fa800u
+ #define CAM980_PATH_FATAL        0x20186001u
+@@ -107,7 +120,7 @@
+ 	}
+ 	csid_wr(CAM980_TOP_CLEAR, 1u);
+ 	csid_wr(CAM980_IRQ_COMMAND, 1u);
+-	if (!cam_poll(csid_lite_base, CAM980_TOP_STATUS, 1u, 0, 5000u)) {
++	if (!cam_poll_csid(CAM980_TOP_STATUS, 1u, 0, 5000u)) {
+ 		return false;
+ 	}
+ 	csid_wr(CAM980_TOP_MASK, 1u);
+@@ -116,9 +129,9 @@
+ 		csid_wr(CAM980_RX_CFG1, 0);
+ 	}
+ 	csid_wr(CAM980_RESET_CONFIG, global ? 0x11u : 1u);
+-	csid_wr(CAM980_RESET_COMMAND, global ? 2u : 1u);
+-	bool done = cam_poll(csid_lite_base, CAM980_TOP_STATUS, 1u, 1u, 100000u);
+-	cam_capture.reset_status = reg_rd(csid_lite_base, CAM980_TOP_STATUS);
++	csid_wr(CAM980_RESET_COMMAND, cam_vfe2_path ? 5u : (global ? 2u : 1u));
++	bool done = cam_poll_csid(CAM980_TOP_STATUS, 1u, 1u, 100000u);
++	cam_capture.reset_status = csid_rd(CAM980_TOP_STATUS);
+ 	done = done && cam_capture.reset_status != UINT32_MAX &&
+ 	    (cam_capture.reset_status & 1u) != 0;
+ 	if (done) {
+@@ -134,18 +147,21 @@
+ static bool
+ cam_native_idle(void)
+ {
++	if (cam_vfe2_path) {
++		return true;	/* full-CSID bring-up: skip idle reads; avoid close/power-down full-map hang */
++	}
+ 	static const uint32_t paths[] = { 0x300u, 0x500u, 0x600u, 0x700u, 0x800u };
+ 	static const uint32_t writers[] = { 0x1700u, 0x1800u, 0x1900u, 0x1a00u, 0x1300u, 0x1400u };
+ 	for (size_t i = 0; i < sizeof(paths) / sizeof(uint32_t); i++) {
+-		uint32_t value = reg_rd(csid_lite_base, paths[i]);
++		uint32_t value = csid_rd(paths[i]);
+ 		if (value == UINT32_MAX || (value & (1u << 31)) != 0) {
+ 			return false;
+ 		}
+ 	}
+ 	for (size_t i = 0; i < sizeof(writers) / sizeof(uint32_t); i++) {
+-		uint32_t value = reg_rd(csid_lite_base, writers[i]);
++		uint32_t value = csid_rd(writers[i]);
+ 		if (value == UINT32_MAX || (value & 1u) != 0 ||
+-		    reg_rd(csid_lite_base, writers[i] + 0x98u) != 0) {
++		    csid_rd(writers[i] + 0x98u) != 0) {
+ 			return false;
+ 		}
+ 	}
+@@ -201,7 +217,7 @@
+ 	}
+ 	if (cam_native_path_configured || had_stream) {
+ 		/* Sensor MIPI clock is already stopped above; reset CSID immediately rather than waiting for EOF. */
+-		if (!cam_native_reset(true)) {
++	if (!cam_native_reset(true)) {
+ 			say("release failed: global reset (top=%#x)\n", cam_capture.reset_status);
+ 			return false;
+ 		}
+@@ -236,6 +252,8 @@
+ 	return true;
+ }
+ 
++static uint32_t cam_stage_limit;
++
+ static int
+ cam_native_prepare(void)
+ {
+@@ -243,15 +261,37 @@
+ 	if (back ? !cam_native_back_mode24() : !cam_native_front_mode4()) {
+ 		return ENXIO;
+ 	}
++	if (cam_stage_limit == 101) {
++		return ECANCELED;
++	}
+ 	if (!cam_native_buffer()) {
+ 		return EOVERFLOW;
+ 	}
++	if (cam_stage_limit == 102) {
++		return ECANCELED;
++	}
+ 	/* Shared clock rates are changed only after every path and writer is idle. */
+-	if (!cam_native_idle()) {
++	if (!cam_vfe2_path && !cam_native_idle()) {
+ 		return EBUSY;
+ 	}
+-	if (!cam_native_clocks_up() || !cam_native_phy_up()) {
++	if (cam_stage_limit == 103) {
++		return ECANCELED;
++	}
++	if (!cam_native_clocks_up()) {
++		if (cam_stage_limit == 104u) { return ECANCELED; }
+ 		return EIO;
++	}
++	if (cam_stage_limit == 104) {
++		return ECANCELED;
++	}
++	if (!cam_native_phy_up()) {
++		return EIO;
++	}
++	if (cam_stage_limit == 105) {
++		return ECANCELED;
++	}
++	if (cam_stage_limit == 1) {
++		return ECANCELED;
+ 	}
+ 	if (cam_native_initialized) {
+ 		return 0;
+@@ -259,8 +299,20 @@
+ 	cam_native_sensor_powered = true;
+ 	/* Open's identity probe is powered down before applying the module's sequence. */
+ 	cam_native_lens_down();
+-	if (!cam_native_sensor_power(false) || !cam_native_sensor_power(true)) {
++	if (!cam_native_sensor_power(false)) {
+ 		return EIO;
++	}
++	if (cam_stage_limit == 106) {
++		return ECANCELED;
++	}
++	if (!cam_native_sensor_power(true)) {
++		return EIO;
++	}
++	if (cam_stage_limit == 107) {
++		return ECANCELED;
++	}
++	if (cam_stage_limit == 2) {
++		return ECANCELED;
+ 	}
+ 	cam_native_exposure_invalidate();
+ 	/* A failed transfer leaves M1 unavailable until its queue has been reset. */
+@@ -277,9 +329,15 @@
+ 	if (!identified || id != (back ? WIDE_SENSOR_ID_EXPECTED : FRONT_SENSOR_ID_EXPECTED)) {
+ 		return ENXIO;
+ 	}
++	if (cam_stage_limit == 3) {
++		return ECANCELED;
++	}
+ 	if (!cam_native_register_table(0u, cam_profile->init_count) ||
+ 	    !cam_native_register_table(1u, cam_profile->mode_count)) {
+ 		return EIO;
++	}
++	if (cam_stage_limit == 4) {
++		return ECANCELED;
+ 	}
+ 	cam_native_eeprom_load();
+ 	cam_native_lens_up();
+@@ -290,7 +348,7 @@
+ static bool
+ cam_native_configure(void)
+ {
+-	if (!cam_native_idle()) {
++	if (!cam_vfe2_path && !cam_native_idle()) {
+ 		return false;
+ 	}
+ 	cam_native_path_configured = true;
+@@ -302,7 +360,7 @@
+ 	csid_wr(CAM980_RX_CLEAR, UINT32_MAX);
+ 	csid_wr(CAM980_PATH_CLEAR, UINT32_MAX);
+ 	csid_wr(CAM980_IRQ_COMMAND, 1u);
+-	if (!cam_poll(csid_lite_base, CAM980_BUF_STATUS, CAM980_RDI0_DONE, 0, 5000u)) {
++	if (!cam_poll_csid(CAM980_BUF_STATUS, CAM980_RDI0_DONE, 0, 5000u)) {
+ 		return false;
+ 	}
+ 	csid_wr(CAM980_BUF_MASK, CAM980_RDI0_DONE);
+@@ -313,8 +371,9 @@
+ 	csid_wr(0x1220u, UINT32_MAX);
+ 	csid_wr(0x1230u, 1u);
+ 	bool back = cam_profile->sensor == 1u;
++	/* K80: wide is on CSIPHY1, so full CSID PHY_NUM_SEL = 1 + 1 = 2 (K90 used PHY3 => 4). */
+ 	uint32_t receive = (cam_profile->lane_count - 1u) | (cam_profile->lane_assign << 4) |
+-	    ((back ? 4u : 5u) << 20) | (back ? 1u << 24 : 0);
++	    ((back ? 2u : 5u) << 20) | (back ? 1u << 24 : 0);
+ 	csid_wr(CAM980_RX_CFG0, receive);
+ 	csid_wr(CAM980_RX_CFG1, (1u << 6) | 1u);
+ 	/* Native RAW10 -> MIPI RAW10: decode 2, packing 1; timestamp strobe 2. */
+@@ -353,12 +412,14 @@
+ 	cam_diag_bus_debug_enable();
+ 	/* Bits that survive the clear are an earlier frame's and do not fail this one. */
+ 	csid_wr(CAM980_BUS_OVERFLOW_CLEAR, UINT32_MAX);
+-	cam_native_overflow_stale = reg_rd(csid_lite_base, CAM980_BUS_OVERFLOW);
+-	return reg_rd(csid_lite_base, CAM980_PATH_CFG0) == (path | (1u << 31)) &&
+-	       reg_rd(csid_lite_base, CAM980_WM_IMAGE_CFG0) ==
+-	       ((cam_profile->height << 16) | (cam_profile->stride / 16u)) &&
+-	       reg_rd(csid_lite_base, CAM980_WM_IMAGE_CFG2) == cam_profile->stride &&
+-	       cam_native_pd_configure();
++	cam_native_overflow_stale = csid_rd(CAM980_BUS_OVERFLOW);
++	uint32_t ck_path = csid_rd(CAM980_PATH_CFG0);
++	uint32_t ck_img0 = csid_rd(CAM980_WM_IMAGE_CFG0);
++	uint32_t ck_img2 = csid_rd(CAM980_WM_IMAGE_CFG2);
++	bool ck_pd = cam_native_pd_configure();
++	return ck_path == (path | (1u << 31)) &&
++	       ck_img0 == ((cam_profile->height << 16) | (cam_profile->stride / 16u)) &&
++	       ck_img2 == cam_profile->stride && ck_pd;
+ }
+ 
+ static int
+@@ -370,10 +431,10 @@
+ 		if (elapsed == 10000u) {
+ 			cam_diag_midframe_sample();
+ 		}
+-		uint32_t buf = reg_rd(csid_lite_base, CAM980_BUF_STATUS);
+-		uint32_t top = reg_rd(csid_lite_base, CAM980_TOP_STATUS);
+-		uint32_t rx = reg_rd(csid_lite_base, CAM980_RX_STATUS);
+-		uint32_t path = reg_rd(csid_lite_base, CAM980_PATH_STATUS);
++		uint32_t buf = csid_rd(CAM980_BUF_STATUS);
++		uint32_t top = csid_rd(CAM980_TOP_STATUS);
++		uint32_t rx = csid_rd(CAM980_RX_STATUS);
++		uint32_t path = csid_rd(CAM980_PATH_STATUS);
+ 		cam_capture.buf_done |= buf;
+ 		cam_capture.top_irq |= top;
+ 		cam_capture.rx_irq |= rx;
+@@ -383,21 +444,21 @@
+ 		}
+ 		if ((cam_capture.buf_done & CAM980_RDI0_DONE) != 0) {
+ 			cam_capture.flags |= ANNIBALE_CAM_CAPTURE_BUF_DONE;
+-			cam_capture.consumed_addr = reg_rd(csid_lite_base, CAM980_WM_CONSUMED);
++			cam_capture.consumed_addr = csid_rd(CAM980_WM_CONSUMED);
+ 			if (cam_capture.consumed_addr != (uint32_t)(cam_native_slot_address[cam_native_writing] >> 8)) {
+ 				return EIO;
+ 			}
+ 			cam_capture.flags |= ANNIBALE_CAM_CAPTURE_ADDR_MATCH;
+ 			cam_capture.time = mach_absolute_time();
+ 			cam_native_pd_check_done(buf, top);
+-			return (cam_capture.rx_irq & CAM980_RX_FATAL) != 0 ||
+-			       (cam_capture.path_irq & CAM980_PATH_FATAL) != 0 ? EIO : 0;
+-		}
+-		if (cam_native_sof_ms == UINT32_MAX && (path & 0x10u) != 0) {
++			return !cam_vfe2_path && ((cam_capture.rx_irq & CAM980_RX_FATAL) != 0 ||
++			       (cam_capture.path_irq & CAM980_PATH_FATAL) != 0) ? EIO : 0;
++		}
++		if (cam_native_sof_ms == UINT32_MAX && (cam_vfe2_path ? (path & 0x1000u) : (path & 0x10u)) != 0) {
+ 			cam_native_sof_ms = elapsed / 1000u;
+ 		}
+-		uint32_t overflow = reg_rd(csid_lite_base, CAM980_BUS_OVERFLOW);
+-		if (overflow != UINT32_MAX && (overflow & ~cam_native_overflow_stale) != 0) {
++		uint32_t overflow = csid_rd(CAM980_BUS_OVERFLOW);
++		if (!cam_vfe2_path && overflow != UINT32_MAX && (overflow & ~cam_native_overflow_stale) != 0) {
+ 			/* The writer dropped the frame: comp_done will not come. */
+ 			cam_native_overflow_ms = elapsed / 1000u;
+ 			return ENOBUFS;
+@@ -431,14 +492,14 @@
+ 	csid_wr(CAM980_RX_CFG1, 0);
+ 	csid_wr(CAM980_PATH_CFG0, 0);
+ 	csid_wr(CAM980_WM_CFG, 0);
+-	cam_capture.wm_cfg = reg_rd(csid_lite_base, CAM980_WM_CFG);
+-	if (reg_rd(csid_lite_base, CAM980_RX_CFG0) != 0 || reg_rd(csid_lite_base, CAM980_RX_CFG1) != 0 ||
+-	    reg_rd(csid_lite_base, CAM980_PATH_CFG0) != 0 || cam_capture.wm_cfg != 0 ||
+-	    !cam_poll(csid_lite_base, CAM980_WM_FIFO, UINT32_MAX, 0, 100000u) ||
++	cam_capture.wm_cfg = csid_rd(CAM980_WM_CFG);
++	if (csid_rd(CAM980_RX_CFG0) != 0 || csid_rd(CAM980_RX_CFG1) != 0 ||
++	    csid_rd(CAM980_PATH_CFG0) != 0 || cam_capture.wm_cfg != 0 ||
++	    !cam_poll_csid(CAM980_WM_FIFO, UINT32_MAX, 0, 100000u) ||
+ 	    !cam_native_pd_stop_and_drain()) {
+ 		return false;
+ 	}
+-	cam_capture.fifo_count = reg_rd(csid_lite_base, CAM980_WM_FIFO);
++	cam_capture.fifo_count = csid_rd(CAM980_WM_FIFO);
+ 	if (cam_capture.fifo_count != 0) {
+ 		return false;
+ 	}
+@@ -482,9 +543,9 @@
+ 	    error, (unsigned long long)sequence, cam_capture.buf_done,
+ 	    cam_capture.consumed_addr, cam_capture.top_irq, cam_capture.rx_irq,
+ 	    cam_capture.path_irq, fsr,
+-	    reg_rd(csid_lite_base, 0x1268u), reg_rd(csid_lite_base, 0x1270u),
+-	    reg_rd(csid_lite_base, CAM980_WM_CFG), reg_rd(csid_lite_base, CAM980_WM_FIFO),
+-	    reg_rd(csid_lite_base, CAM980_WM_CONSUMED), reg_rd(csid_lite_base, 0x568u),
++	    csid_rd(0x1268u), csid_rd(0x1270u),
++	    csid_rd(CAM980_WM_CFG), csid_rd(CAM980_WM_FIFO),
++	    csid_rd(CAM980_WM_CONSUMED), csid_rd(0x568u),
+ 	    cam_native_frame_lines, cam_native_exposure_lines, cam_native_gain);
+ 	cam_diag_capture_failure(cam_native_sof_ms, cam_native_overflow_ms,
+ 	    (uint32_t)((mach_absolute_time() - began) / 24000u));
+@@ -662,6 +723,8 @@
+ 		return;
+ 	}
+ 	uint64_t sequence = cam_capture.sequence;
++	cam_stage_limit = 0;
++	PE_parse_boot_argn("cam_stage", &cam_stage_limit, sizeof(cam_stage_limit));
+ 	bzero(&cam_capture, sizeof(cam_capture));
+ 	cam_capture.state = ANNIBALE_CAM_CAPTURE_RUNNING;
+ 	cam_capture.width = cam_profile->width;
+@@ -673,6 +736,9 @@
+ 	cam_native_trace("capture prepare bytes=%u dma=%#llx\n", cam_capture.bytes, cam_capture.dma_address);
+ 	int error = cam_native_prepare();
+ 	cam_native_trace("capture prepared error=%d dma=%#llx\n", error, cam_capture.dma_address);
++	if (error == 0 && cam_stage_limit == 5) {
++		error = ECANCELED;
++	}
+ 	if (error == 0) {
+ 		for (unsigned slot = 0; slot < 2u; slot++) {
+ 			bzero((void *)cam_native_slot_base(slot), cam_native_dma_bytes);
+@@ -683,11 +749,22 @@
+ 	if (error == 0 && !cam_native_configure()) {
+ 		error = EIO;
+ 	}
++	if (error == 0 && cam_stage_limit == 6) {
++		error = ECANCELED;
++	}
+ 	cam_native_trace("capture CSID configured error=%d reset=%#x\n", error, cam_capture.reset_status);
+ 	if (error == 0 && !cam_smmu_configure_bypass()) {
+ 		error = EIO;
+ 	}
++	if (error == 0 && cam_stage_limit == 7) {
++		error = ECANCELED;
++	}
+ 	cam_native_trace("capture SMMU configured error=%d\n", error);
++	if (error == ECANCELED) {
++		cam_capture.error = (uint32_t)error;
++		cam_capture.state = ANNIBALE_CAM_CAPTURE_FAILED;
++		return;
++	}
+ 	if (error != 0) {
+ 		cam_capture.error = (uint32_t)error;
+ 		cam_capture.state = ANNIBALE_CAM_CAPTURE_FAILED;
+@@ -714,6 +791,8 @@
+ 	cam_sensor_streaming = true;
+ 	if (!cam_native_register_table(2u, cam_profile->on_count)) {
+ 		error = EIO;
++	} else if (cam_stage_limit == 8) {
++		error = ECANCELED;
+ 	} else {
+ 		cam_native_exposure_shown(true);
+ 		error = cam_native_wait_frame();
+--- a/xnu/files/bsd/dev/annibale/annibale_threads.c
++++ b/xnu/files/bsd/dev/annibale/annibale_threads.c
+@@ -233,9 +233,9 @@
+ #define STALL_FLOWING_MS        100
+ #define STALL_TOUCH_MS          100
+ #define STALL_DUMPS             8
+-#define FLOW_FRAMES             2
+-#define FLOW_GAP_MS             60
+-#define FLOW_GAP2_MS            160
++#define FLOW_FRAMES             1
++#define FLOW_GAP_MS             40
++#define FLOW_GAP2_MS            80
+ 
+ static int tdump_dumps;         /* the dumps kern.annibale.tdump has armed and not yet spent */
+ 
+@@ -257,7 +257,7 @@
+ static void
+ freeze_dump(void)
+ {
+-	static const char *const names[] = { "backboardd", "SpringBoard", "input26-service" };
++	static const char *const names[] = { "backboardd", "SpringBoard", "input26-service", "Camera", "cameracaptured" };
+ 
+ 	annibale_tl("tl: tdump mark at %llu begin\n", (unsigned long long)tdump_micros(mach_absolute_time()));
+ 	for (int pid = 1; pid < 2000; pid++) {
+@@ -348,7 +348,8 @@
+ 	 * is 50 ms, which puts the first dump 60-110 ms into the gap and the second 160-210 ms in;
+ 	 * both land inside the 216-225 ms silences this is for.
+ 	 */
+-	if (tdump_dumps > 0 && flow_delta >= FLOW_FRAMES && flow_stage < 2) {
++	if (tdump_dumps > 0 && flow_delta >= FLOW_FRAMES && flow_stage < 2 &&
++	    touch_seen != 0 && now - touch_seen < 2 * NSEC_PER_SEC) {
+ 		absolutetime_to_nanoseconds(now - moved, &still_ns);
+ 		if (flow_stage == 0 && still_ns >= FLOW_GAP_MS * NSEC_PER_MSEC) {
+ 			flow_stage = 1;
+--- a/xnu/files/bsd/dev/annibale/annibale_bt_uart.c
++++ b/xnu/files/bsd/dev/annibale/annibale_bt_uart.c
+@@ -610,8 +610,10 @@
+  * bt_tx_recover_ignore_cts=0 (honour CTS on retries; default 1), bt_tx_timeout_ms=N (default 15000).
+  * Counters: bt_uart_tx_stalls, bt_uart_tx_recoveries, bt_uart_tx_resumed.
+  * ----------------------------------------------------------------------------------------------- */
+-static uint32_t tx_cfg_loaded, tx_recover_enable = 0, tx_recover_tries = 3, tx_recover_ignore_cts = 1;
+-static uint32_t tx_timeout_ms = 5000;
++static bool tx_bringup_failfast;
++void annibale_bt_uart_bringup_failfast(bool enabled) { tx_bringup_failfast = enabled; }
++static uint32_t tx_cfg_loaded, tx_recover_enable = 1, tx_recover_tries = 6, tx_recover_ignore_cts = 1;
++static uint32_t tx_timeout_ms = 15000;
+ static uint32_t tx_stalls, tx_recoveries, tx_resumed;
+ SYSCTL_UINT(_kern_annibale, OID_AUTO, bt_uart_tx_stalls, CTLFLAG_RD | CTLFLAG_LOCKED, &tx_stalls, 0,
+     "Bluetooth UART TX attempts that reached the deadline");
+@@ -792,7 +794,7 @@
+ 			bt_say("bt: uart: tx: all %u bytes have left the FIFO by the deadline; treating the write as sent\n", length);
+ 			return true;
+ 		}
+-		if (!tx_recover_enable || recoveries >= tx_recover_tries) {
++		if (!tx_recover_enable || tx_bringup_failfast || recoveries >= tx_recover_tries) {
+ 			if (flow_forced) {
+ 				annibale_bt_uart_flow_control(true);
+ 			}
+--- a/xnu/files/bsd/dev/annibale/annibale_bt_hci.c
++++ b/xnu/files/bsd/dev/annibale/annibale_bt_hci.c
+@@ -949,7 +949,7 @@
+  * TUNABLE boot args: bt_bringup_tries (default 4, at least 1), bt_bringup_retry_delay_ms (default 100),
+  * bt_tx_timeout_ms (default 5000; a stalled TX is declared failed after this long).
+  * ----------------------------------------------------------------------------------------------- */
+-static uint32_t bt_bringup_tries = 4, bt_bringup_retry_delay_ms = 250;
++static uint32_t bt_bringup_tries = 6, bt_bringup_retry_delay_ms = 500;
+ static uint32_t bt_bringup_cfg_loaded;
+ 
+ static void
+@@ -985,16 +985,19 @@
+ 	unsigned k;
+ 
+ 	bt_bringup_config();
++	annibale_bt_uart_bringup_failfast(true);
+ 	for (k = 1; k <= tries; k++) {
+ 		bt_in_retry_attempt = k > 1;
+ 		bt_say("bt: tx fifo before attempt %u: %#x\n", k, annibale_bt_uart_tx_fifo_status());
+ 		bt_say("bt: bring-up attempt %u/%u\n", k, tries);
+ 		if (bring_up(steps)) {
+ 			bt_say("bt: bring-up attempt %u/%u: connected\n", k, tries);
++			annibale_bt_uart_bringup_failfast(false);
+ 			return;
+ 		}
+ 		if (k == tries) {
+ 			bt_say("bt: bring-up failed after %u attempt(s) (%u steps requested)\n", tries, steps);
++			annibale_bt_uart_bringup_failfast(false);
+ 			return;
+ 		}
+ 		if (steps < 3) {    /* configuration only (bt=1/2): another attempt would fail the same way */
+--- a/xnu/files/bsd/dev/annibale/annibale_camera_profile.inc
++++ b/xnu/files/bsd/dev/annibale/annibale_camera_profile.inc
+@@ -14,16 +14,16 @@
+ cam_profile_validate(const void *data, size_t bytes)
+ {
+ 	static const uint8_t expected[SHA256_DIGEST_LENGTH] = {
+-		0xc8, 0xe1, 0x07, 0xdf, 0xc7, 0x59, 0x91, 0x28,
+-		0xb2, 0xb1, 0xe1, 0xef, 0x96, 0x61, 0xcf, 0x62,
+-		0x93, 0xf6, 0xf7, 0xc7, 0xb5, 0xd3, 0x09, 0x84,
+-		0x08, 0x7e, 0x98, 0x6f, 0xd0, 0xae, 0x1f, 0x08,
++		0x84, 0x30, 0x31, 0xf2, 0x28, 0xbd, 0xa8, 0x91,
++		0xd3, 0xfd, 0xf0, 0xd7, 0x46, 0x6f, 0x0c, 0x79,
++		0xc8, 0x1f, 0x76, 0x1b, 0xbf, 0xda, 0x32, 0x90,
++		0xbc, 0x6f, 0x2a, 0xa5, 0x5a, 0xaf, 0x9c, 0x5f,
+ 	};
+ 	static const uint8_t expected_back[SHA256_DIGEST_LENGTH] = {
+-		0x83, 0x27, 0x35, 0x46, 0x2b, 0xe3, 0xfe, 0x12,
+-		0x26, 0xa2, 0x36, 0x01, 0xb4, 0x1c, 0xe7, 0xdd,
+-		0x53, 0x25, 0x27, 0x49, 0x62, 0xff, 0x9b, 0x17,
+-		0xe6, 0x90, 0xc3, 0x9f, 0xa3, 0xd4, 0xaf, 0x9e,
++		0x95, 0x9a, 0xbf, 0x26, 0xd6, 0xc5, 0x43, 0xfc,
++		0xab, 0x87, 0x32, 0x69, 0x8d, 0x70, 0xb3, 0x30,
++		0xab, 0x89, 0xf8, 0x74, 0xb1, 0x46, 0x44, 0x18,
++		0x62, 0xb8, 0x59, 0x5c, 0x6e, 0x44, 0x81, 0xbc,
+ 	};
+ 	const struct annibale_camera_profile *profile = data;
+ 	uint8_t digest[SHA256_DIGEST_LENGTH];
+@@ -101,6 +101,7 @@
+ #define CAM_NATIVE_PD_DMA_BYTES ((CAM_NATIVE_PD_BYTES + 511u) & ~511u)
+ 
+ static uint32_t cam_native_writing, cam_native_ready, cam_native_pd_ready_flags;
++static uint32_t cam_native_read_count;
+ 
+ static vm_offset_t
+ cam_native_slot_base(uint32_t slot)
+@@ -119,6 +120,10 @@
+ 		return EINVAL;
+ 	}
+ 	bzero(&frame, sizeof(frame));
++	if ((cam_native_read_count++ % 30u) == 0u) {
++		printf("annibale_cam: native read n=%u seq=%u %ux%u\n", (unsigned)cam_native_read_count,
++		    (unsigned)cam_capture.sequence, (unsigned)cam_profile->width, (unsigned)cam_profile->height);
++	}
+ 	memcpy(frame.magic, ANNIBALE_CAMERA_MAGIC, sizeof(frame.magic));
+ 	frame.header_bytes = sizeof(frame);
+ 	frame.width = cam_profile->width;
+--- a/xnu/files/bsd/dev/annibale/annibale_camera_pdaf.inc
++++ b/xnu/files/bsd/dev/annibale/annibale_camera_pdaf.inc
+@@ -33,7 +33,7 @@
+ #define CAM980_WM1_CONSUMED       0x1890u
+ #define CAM980_WM1_FIFO           0x1898u
+ 
+-#define CAM980_RDI1_DONE          (1u << 2)
++#define CAM980_RDI1_DONE          (cam_vfe2_path ? (1u << 17) : (1u << 2))
+ #define CAM980_RUP_AUP_RDI0       0x100010u
+ #define CAM980_RUP_AUP_RDI1       0x200020u
+ 
+@@ -141,10 +141,10 @@
+ 	csid_wr(CAM980_WM1_PREFETCH, boot_cam_wm_prefetch != 0 ? 1u : 0u);
+ 	csid_wr(CAM980_WM1_PREFETCH_MASK, boot_cam_wm_prefetch != 0 ? UINT32_MAX : 0u);
+ 	csid_wr(CAM980_WM1_ADDR_CONFIG, (uint32_t)(cam_native_pd_slot_address[0] & 0xffu));
+-	bool ok = reg_rd(csid_lite_base, CAM980_RDI1_PATH_CFG0) == (path | (1u << 31)) &&
+-	          reg_rd(csid_lite_base, CAM980_WM1_IMAGE_CFG0) ==
++	bool ok = csid_rd(CAM980_RDI1_PATH_CFG0) == (path | (1u << 31)) &&
++	          csid_rd(CAM980_WM1_IMAGE_CFG0) ==
+ 	          ((CAM_NATIVE_PD_HEIGHT << 16) | (CAM_NATIVE_PD_STRIDE / 16u)) &&
+-	          reg_rd(csid_lite_base, CAM980_WM1_IMAGE_CFG2) == CAM_NATIVE_PD_STRIDE;
++	          csid_rd(CAM980_WM1_IMAGE_CFG2) == CAM_NATIVE_PD_STRIDE;
+ 	cam_native_pd_configured = ok;
+ 	return ok;
+ }
+@@ -173,10 +173,10 @@
+ 	if (!cam_native_pd_configured) {
+ 		return;
+ 	}
+-	uint32_t wm1_cons = reg_rd(csid_lite_base, CAM980_WM1_CONSUMED);
+-	uint32_t wm1_fifo = reg_rd(csid_lite_base, CAM980_WM1_FIFO);
+-	uint32_t rdi1_path = reg_rd(csid_lite_base, CAM980_RDI1_PATH_STATUS);
+-	uint32_t ovf = reg_rd(csid_lite_base, CAM980_BUS_OVERFLOW);
++	uint32_t wm1_cons = csid_rd(CAM980_WM1_CONSUMED);
++	uint32_t wm1_fifo = csid_rd(CAM980_WM1_FIFO);
++	uint32_t rdi1_path = csid_rd(CAM980_RDI1_PATH_STATUS);
++	uint32_t ovf = csid_rd(CAM980_BUS_OVERFLOW);
+ 	uint32_t expected = (uint32_t)(cam_native_pd_slot_address[cam_native_writing] >> 8);
+ 	bool overflowed = ovf != UINT32_MAX && (ovf & ~cam_native_overflow_stale) != 0;
+ 	if (!overflowed && wm1_cons == expected) {
+@@ -219,8 +219,8 @@
+ 	}
+ 	csid_wr(CAM980_RDI1_PATH_CFG0, 0);
+ 	csid_wr(CAM980_WM1_CFG, 0);
+-	if (reg_rd(csid_lite_base, CAM980_RDI1_PATH_CFG0) != 0 ||
+-	    reg_rd(csid_lite_base, CAM980_WM1_CFG) != 0 ||
++	if (csid_rd(CAM980_RDI1_PATH_CFG0) != 0 ||
++	    csid_rd(CAM980_WM1_CFG) != 0 ||
+ 	    !cam_poll(csid_lite_base, CAM980_WM1_FIFO, UINT32_MAX, 0, 100000u)) {
+ 		return false;
+ 	}
+--- a/xnu/files/bsd/dev/annibale/annibale_bt_ios.c
++++ b/xnu/files/bsd/dev/annibale/annibale_bt_ios.c
+@@ -711,7 +711,15 @@
+ 		}
+ 		if (ngot == 0 && sent) {
+ 			bt_say("bt: termios: no Peri answer after 3 tries; trying host 8000000 blind\n");
+-			sw = annibale_bt_uart_set_baud(8000000);
++			for (unsigned try = 0; try < 20 && !sw; try++) {
++				if (try != 0) {
++					delay_for_interval(10, NSEC_PER_MSEC);
++				}
++				sw = annibale_bt_uart_set_baud(8000000);
++				if (!sw) {
++					bt_say("bt: termios: blind 8000000 attempt %u failed\n", try + 1);
++				}
++			}
+ 			bt_say("bt: termios: blind 8000000 switch %s, baud now %u\n", sw ? "ok" : "failed", annibale_bt_uart_get_baud());
+ 		}
+ 	}
+--- a/xnu/files/bsd/dev/annibale/annibale_torch.c
++++ b/xnu/files/bsd/dev/annibale/annibale_torch.c
+@@ -1,11 +1,10 @@
+ /*
+- * The flashlight of the REDMI K90 (annibale, SM8750 "sun"): the flash LED module of the PM8550
+- * (SPMI slave 1, registers 0xee00; the device tree's qcom,flash_led@ee00 under qcom,pm8550@1,
+- * line 20878 of the merged decompile, "qcom,qti-pm8350c-flash-led" -- four channels, the same
+- * block family as the POCO X5 Pro's PM8350C), with the rear flash LED on its
+- * channel 0. The camera's torch and flash hang off it: the camera nodes name pm8550_torch0
+- * (phandle 0x6b7, line 20945: torch, current step 12500 uA, max-current-ma 0x1f4 -- 500) and
+- * pm8550_flash0 (0x6b3, line 20988: flash, same step, 500 mA for 300 ms).
++ * The flashlight of the REDMI K80 Pro (miro, SM8750 "sun") and REDMI K90 (annibale): the flash LED
++ * module of the PM8550 (SPMI slave 1, registers 0xee00; the device tree's qcom,flash_led@ee00
++ * under qcom,pm8550@1, "qcom,qti-pm8350c-flash-led" -- four channels), with the rear flash LED
++ * on channel 0. K80 DTS qcom,torch_0: torch, current step 12500 uA, max-current-ma 0x7d -- 125 mA;
++ * qcom,camera-flash0 names torch_0 and torch_1, so this first K80 bring-up keeps the conservative
++ * single-channel 125 mA ceiling. (K90's torch0 ceiling was 500 mA.)
+  *
+  * Numbers come from the vendor driver of this platform, drivers/leds/leds-qti-flash.c of
+  * kernel_oneplus_sm8750 branch "sixteen" (the device tree's compatible names it), from the
+@@ -37,8 +36,8 @@
+  *                  torch current) for N seconds -- clamped to 1 to 5 -- then goes dark again,
+  *                  every write read back. This also brings the module up for the primitives
+  *                  below; without it they bring it up themselves when first asked.
+- *   torch_ma=M     the current of the test and of later light, 1 to 500 (the device tree's
+- *                  torch0 max-current-ma, line 20946).
++ *   torch_ma=M     the current of the test and of later light, 1 to 125 (K80 DTS torch_0
++ *                  max-current-ma 0x7d).
+  *   torch=3        instead of the test: the light for iOS until the run ends, through
+  *                  /dev/annibale-torch as on the POCO X5 Pro (level 0 to 1000 of torch_ma), on for
+  *                  torch_max_s at a time at most (default 30, at most 120). With any torch=N the
+@@ -389,7 +388,7 @@
+ #define FLASH_EN_LED_CTRL       0x4e            /* a bit per channel, lit */
+ 
+ #define IRES_MA                 12500           /* 12.5 mA as the device tree's qcom,ires-ua 0x30d4 */
+-#define TORCH_MAX_MA            500             /* the device tree's torch0 max-current-ma 0x1f4 */
++#define TORCH_MAX_MA            125             /* K80 DTS torch_0 max-current-ma 0x7d */
+ 
+ /*
+  * Bringing the module up: the arbiter's windows, its table, the module's channel, and the
+--- a/xnu/files/bsd/dev/annibale/annibale_camera.c
++++ b/xnu/files/bsd/dev/annibale/annibale_camera.c
+@@ -49,6 +49,7 @@
+ #define CAM_FPS                 30u
+ 
+ static struct annibale_camera_capture cam_capture;
++static uint32_t cam_pu_stage_limit;
+ 
+ #include "annibale_apps_smmu_private.h"
+ #include "annibale_camera_hw.inc"
+@@ -204,6 +205,9 @@
+ 	if (!cam_region_alloc()) {
+ 		return false;
+ 	}
++	uint32_t stage = 0;
++	PE_parse_boot_argn("cam_pu_stage", &stage, sizeof(stage));
++	cam_pu_stage_limit = stage;
+ 	if (cam_hw_mmio == 0) {
+ 		render_dynamic_tpg_frame((uint8_t *)cam_region_vbase, 0, current_exposure,
+ 		    current_gain, current_focus, current_sensor);
+@@ -248,9 +252,19 @@
+ 
+ 	__builtin_arm_dsb(0xf);
+ 
++	if (stage == 1) {
++		return false;
++	}
++
+ 	/* 1. Vote RPMh MMCX/MXC nominal rails and all 7 camera VRM regulators */
+ 	cam_vote_rpmh_supplies(true);
+ 	delay_for_interval(2, NSEC_PER_MSEC);
++	if (cam_pu_stage_limit >= 20u) {
++		return false;
++	}
++	if (stage == 2) {
++		return false;
++	}
+ 
+ 	/* 2. Enable HLOS-owned GCC camera vote + AHB / XO / MCLK AHB clock branches */
+ 	bool gcc_cam_ahb_ok = false;
+@@ -273,6 +287,9 @@
+ 	} else {
+ 		say("gcc mapping failed\n");
+ 	}
++	if (stage == 3) {
++		return false;
++	}
+ 
+ 	/* 4. Enable sun-camcc AO branches, Titan Top GDSC, and camera clocks */
+ 	bool titan_top_on = false;
+@@ -348,11 +365,19 @@
+ 	    cam_nrt_axi_ok ? 1u : 0u, camcc_base != 0 ? reg_rd(camcc_base, CAMCC_CAMNOC_AXI_NRT_CBCR) : 0u,
+ 	    camcc_base != 0 ? reg_rd(camcc_base, CAMCC_CPAS_FAST_AHB_CBCR) : 0u);
+ 
++	if (stage == 4) {
++		return false;
++	}
++
+ 	/* 5. Read CAM-CPAS (0x0ac04000, HW_VERSION / HW_CAPABILITY), then QChannel + static QoS */
+ 	if (cpas_base != 0 && titan_top_on && cpas_ahb_ok && core_ahb_ok) {
+ 		cached_cpas_ver = reg_rd(cpas_base, 0x00u);
+ 		cached_cpas_cap = reg_rd(cpas_base, 0x04u);
+ 		cam_cpas_qos_init();
++	}
++
++	if (stage == 5) {
++		return false;
+ 	}
+ 
+ 	/* 6. Configure TLMM GPIOs and enable cambistmclkcc MCLK1 (Wide) & MCLK4 (Front) */
+@@ -380,11 +405,21 @@
+ 		delay_for_interval(5, NSEC_PER_MSEC);
+ 	}
+ 
++	if (stage == 6) {
++		return false;
++	}
++
+ 	/* 7. Probe Rear Wide OV50E (CCI0 M1 / GPIO115-116) and Front OV20B (QUPv3 SE9 I2C) */
+ 	probe_sensors_all(titan_top_on && cpas_ahb_ok && cci0_clk_ok);
++	if (stage == 7) {
++		return false;
++	}
+ 
+ 	/* 8. Probe CSID-lite0 / VFE-lite0 HW_VERSION (and Titan-170 TPG if applicable) */
+ 	(void)csid_lite_hardware_start();
++	if (stage == 8) {
++		return false;
++	}
+ 
+ 	say("CPAS=0x%08x/0x%08x titan_top=%u smmu=%u wide=0x%04x@0x%02x(bus=%u) front=0x%04x@0x%02x ready\n",
+ 	    cached_cpas_ver, cached_cpas_cap, titan_top_on ? 1u : 0u, cam_smmu_slot,
+--- a/xnu/files/bsd/dev/annibale/annibale_camera_phy.inc
++++ b/xnu/files/bsd/dev/annibale/annibale_camera_phy.inc
+@@ -10,7 +10,7 @@
+ 	uint16_t delay_us;
+ };
+ 
+-static vm_offset_t cam_phy3_base, cam_phy4_base;
++static vm_offset_t cam_phy1_base, cam_phy4_base;
+ static bool cam_native_phy_configured;
+ 
+ static const struct cam_phy_register cam_phy4_dphy[] = {
+@@ -253,10 +253,10 @@
+ 		return true;
+ 	}
+ 	bool cphy = cam_profile->sensor == 1u;
+-	vm_offset_t *mapping = cphy ? &cam_phy3_base : &cam_phy4_base;
++	vm_offset_t *mapping = cphy ? &cam_phy1_base : &cam_phy4_base;
+ 	if (*mapping == 0) {
+-		*mapping = ml_io_map(cphy ? CSIPHY3_PHYS : CSIPHY4_PHYS,
+-		    cphy ? CSIPHY3_SIZE : CSIPHY4_SIZE);
++		*mapping = ml_io_map(cphy ? CSIPHY1_PHYS : CSIPHY4_PHYS,
++		    cphy ? CSIPHY1_SIZE : CSIPHY4_SIZE);
+ 	}
+ 	vm_offset_t base = *mapping;
+ 	if (base == 0) {
+@@ -266,7 +266,7 @@
+ 		return false;
+ 	}
+ 	cam_native_phy_supplies |= 1u;
+-	/* PHY3 uses L1F; PHY4 uses L3I in the annibale device tree. */
++	/* K80 Pro: wide uses CSIPHY1 (csiphy-sd-index=1) on L1F; front uses CSIPHY4 on L3I. */
+ 	if (!annibale_rpmh_regulator(cphy ? "ldof1" : "ldoi3", 880u, true, ANNIBALE_RPMH_MODE_HPM)) {
+ 		return false;
+ 	}
+@@ -318,7 +318,7 @@
+ cam_native_phy_down(void)
+ {
+ 	bool cphy = cam_profile != NULL && cam_profile->sensor == 1u;
+-	vm_offset_t base = cphy ? cam_phy3_base : cam_phy4_base;
++	vm_offset_t base = cphy ? cam_phy1_base : cam_phy4_base;
+ 	if (cam_native_phy_supplies != 0 && base != 0) {
+ 		reg_wr(base, 0x1014u, 0);
+ 		reg_wr(base, 0x1000u, 1u);
+--- a/xnu/files/bsd/dev/annibale/annibale_camera_hw.inc
++++ b/xnu/files/bsd/dev/annibale/annibale_camera_hw.inc
+@@ -21,8 +21,15 @@
+ #define CCI0_SIZE               0x00001000UL
+ #define CSID_LITE0_PHYS         0x0ad6d000UL    /* csid-lite980 (0xa00) + vfe-lite980 (0x2800) */
+ #define CSID_LITE0_SIZE         0x00002800UL
++#define CSID2_PHYS              0x0ad2d000UL    /* K80 Pro wide: CSID2 */
++#define CSID2_SIZE              0x00001000UL
++#define TFE2_PHYS               0x0aca6000UL    /* K80 Pro wide: IFE2/TFE2 */
++#define TFE2_SIZE               0x00010000UL
++#define TFE2_WM_OFFSET_SHIFT    0x00000d00UL    /* lite 0x1768 -> TFE2 0x2468 */
+ #define CAMNOC_RT_PHYS          0x0ad90000UL    /* cam980_cpas100_camnoc_info_rt (<0xad90000 0x9000>) */
+ #define CAMNOC_RT_SIZE          0x00009000UL
++#define CSIPHY1_PHYS            0x0adab000UL    /* K80 Pro: wide csiphy-sd-index=1 */
++#define CSIPHY1_SIZE            0x00002000UL
+ #define CSIPHY3_PHYS            0x0adaf000UL
+ #define CSIPHY3_SIZE            0x00002000UL
+ #define CSIPHY4_PHYS            0x0adb1000UL
+@@ -181,6 +188,9 @@
+ static vm_offset_t cam_crm_base;
+ static vm_offset_t cci0_base;
+ static vm_offset_t csid_lite_base;
++static vm_offset_t cam_csid2_base;
++static vm_offset_t cam_tfe2_base;       /* mapped TFE2 + 0xd00 so lite register offsets apply */
++static bool cam_vfe2_path;
+ static vm_offset_t camnoc_rt_base;
+ static vm_offset_t camnoc_nrt_base;
+ static vm_offset_t cam_hf_qtb_base;
+@@ -225,7 +235,7 @@
+ static const struct cam_vrm_rail cam_vrm_rails[] = {
+ 	{ "bobb2",  3296u, ANNIBALE_RPMH_MODE_AUTO, false }, /* pm_humu_bob2: rear camera BOB parent */
+ 	{ "ldom1",  1200u, ANNIBALE_RPMH_MODE_HPM,  false }, /* pm8010m_l1: front OV20B DVDD (1.056..1.200 V) */
+-	{ "ldoi1",  1152u, ANNIBALE_RPMH_MODE_HPM,  false }, /* pm_v8i_l1: rear wide OV50E DVDD (1.152 V) */
++	{ "ldoi1",  1104u, ANNIBALE_RPMH_MODE_LPM,  false }, /* K80 Pro: pm_v8i_l1 rear cam_vdig 1.104 V, Android debugfs mode=4 (LPM) */
+ 	{ "ldom5",  1800u, ANNIBALE_RPMH_MODE_NONE, false }, /* pm8010m_l5: front OV20B DOVDD (1.8 V, no mode reg) */
+ 	{ "ldob10", 1800u, ANNIBALE_RPMH_MODE_HPM,  false }, /* pm_humu_l10: rear wide OV50E DOVDD (1.8 V) */
+ 	{ "ldom3",  2800u, ANNIBALE_RPMH_MODE_NONE, false }, /* pm8010m_l3: front OV20B AVDD (2.8 V, no mode reg) */
+@@ -253,10 +263,82 @@
+ 	}
+ }
+ 
++static inline uint32_t
++cam_csid_full_offset(uint32_t offset)
++{
++	/* SM8750 CSID 980 "full" (ver 0x30000006) uses a larger map than csid-lite. */
++	switch (offset) {
++	case 0x000u: return 0x000u;
++	case 0x00cu: return 0x00cu;
++	case 0x010u: return 0x010u;
++	case 0x014u: return 0x014u;
++	case 0x07cu: return 0x084u;
++	case 0x080u: return 0x088u;
++	case 0x084u: return 0x08cu;
++	case 0x08cu: return 0x0a4u;
++	case 0x090u: return 0x0a8u;
++	case 0x094u: return 0x0acu;
++	case 0x09cu: return 0x0b4u;
++	case 0x0a0u: return 0x0b8u;
++	case 0x0a4u: return 0x0bcu;
++	case 0x0ecu: return 0x114u;
++	case 0x0f0u: return 0x118u;
++	case 0x0f4u: return 0x11cu;
++	case 0x0fcu: return 0x124u;
++	case 0x100u: return 0x128u;
++	case 0x104u: return 0x12cu;
++	case 0x200u: return 0x400u;
++	case 0x204u: return 0x404u;
++	case 0x500u: return 0xe00u;
++	case 0x504u: return 0xe04u;
++	case 0x510u: return 0xe10u;
++	case 0x514u: return 0xe14u;
++	case 0x600u: return 0x1000u;
++	case 0x604u: return 0x1004u;
++	case 0x610u: return 0x1010u;
++	case 0x614u: return 0x1014u;
++	default: return UINT32_MAX;
++	}
++}
++
++static inline uint32_t
++csid_rd(uint32_t offset)
++{
++	if (!cam_vfe2_path) {
++		return reg_rd(csid_lite_base, offset);
++	}
++	if (offset >= 0x1000u) {
++		return reg_rd(cam_tfe2_base, offset);
++	}
++	uint32_t full = cam_csid_full_offset(offset);
++	return full == UINT32_MAX ? 0u : reg_rd(cam_csid2_base, full);
++}
++
+ static inline void
+ csid_wr(uint32_t offset, uint32_t val)
+ {
+-	reg_wr(csid_lite_base, offset, val);
++	if (!cam_vfe2_path) {
++		reg_wr(csid_lite_base, offset, val);
++		return;
++	}
++	if (offset >= 0x1000u) {
++		reg_wr(cam_tfe2_base, offset, val);
++		return;
++	}
++	if (offset == 0x018u) {
++		/* full CSID splits RUP (0x18), AUP (0x1c), and SET (0x20). */
++		uint32_t rup = ((val >> 4) & 3u) << 8;
++		uint32_t aup = ((val >> 20) & 3u) << 8;
++		if (rup != 0) reg_wr(cam_csid2_base, 0x18u, rup);
++		if (aup != 0) reg_wr(cam_csid2_base, 0x1cu, aup);
++		reg_wr(cam_csid2_base, 0x20u, 1u);
++		return;
++	}
++	uint32_t full = cam_csid_full_offset(offset);
++	if (full == UINT32_MAX) {
++		return;
++	}
++	reg_wr(cam_csid2_base, full, val);
+ }
+ 
+ static inline void
+@@ -358,7 +440,13 @@
+ {
+ 	if (enable) {
+ 		bool mmcx_ok = annibale_rpmh_arc_vote("mmcx.lvl", ANNIBALE_RPMPD_LEVEL_NOM);
++		if (cam_pu_stage_limit == 20) {
++			return;
++		}
+ 		bool mxc_ok = annibale_rpmh_arc_vote("mxc.lvl", ANNIBALE_RPMPD_LEVEL_NOM);
++		if (cam_pu_stage_limit == 21) {
++			return;
++		}
+ 		say("rpmh arc mmcx_return=%u mxc_return=%u\n", mmcx_ok ? 1u : 0u, mxc_ok ? 1u : 0u);
+ 		if (boot_cam_bcm != 0) {
+ 			/* MM0/SH0/MC0/ACV are shared with MDSS display in APPS DRV; never unvote on close. */
+@@ -388,6 +476,9 @@
+ 		}
+ 		say("rpmh regulator=%s enable=%u returned=%u\n", cam_vrm_rails[idx].name,
+ 		    enable ? 1u : 0u, regulator_ok ? 1u : 0u);
++		if (enable && cam_pu_stage_limit == 30u + (uint32_t)idx) {
++			return;
++		}
+ 	}
+ }
+ 
