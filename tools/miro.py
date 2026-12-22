@@ -176,7 +176,11 @@ def main():
     p.add_argument("config", type=Path)
     p.add_argument("action", choices=["root", "system", "xnup", "boot", "verify", "fetch", "stage", "media", "split", "kernel", "check-system"])
     p.add_argument("--image", type=Path)
+    p.add_argument("--firmware", type=Path, help="miro firmware directory or 24 MiB root for stage")
+    p.add_argument("--audio", action="store_true", help="require ADSP with stage --firmware")
     args = p.parse_args()
+    if args.firmware and args.action != "stage" or args.audio and not args.firmware:
+        p.error("use stage --firmware SOURCE [--audio]")
     base = args.config.resolve().parent
     c = {k: (base / Path(v).expanduser()).resolve() for k, v in json.loads(
         args.config.read_text(encoding="utf-8-sig")).items()}
@@ -213,7 +217,11 @@ def main():
             for name in ("root26.apfs", "system26.apfs"):
                 require(not (user / "userland" / name).exists(), "move previous output first: " + name)
             env.update(SYSTEM="1", COMPILE_ONLY="", FLASHBOOT_ONLY="")
-            subprocess.run(["bash", user / "userland/build.sh"], env=env, check=True)
+            if args.firmware:
+                from firmware import stage
+                stage(user, env, args.firmware, c["kernel_tree"] / "tools", args.audio)
+            else:
+                subprocess.run(["bash", user / "userland/build.sh"], env=env, check=True)
             check_system(user / "userland/system26.apfs", user / "tools/apfs")
             for f in ("root26.apfs", "system26.apfs"):
                 report(user / "userland" / f)

@@ -1,5 +1,7 @@
 # 在主机上构建 K80 Pro（miro）镜像
 
+[本机固件提取、相机模式表生成与根盘集成](docs/FIRMWARE.md)
+
 目标为 SM8750、iOS 26.6.2（23G90）。本页区分两条路线。手中已有同机型的完整启动包，可直接走第一条验证封装。需要修改内核或用户态时走第二条。命令在仓库根目录执行，均不访问手机。
 
 | 已验证项目 | 范围 |
@@ -87,7 +89,7 @@ python3 scripts/rebuild_root_apfs.py "$b/hackios-xnu-userland/tools/apfs" \
 
 1. 在配置的 `ipsw_dir` 放置有权使用的 iPhone18,3 23G90 的 `os.dmg`、`systemos.dmg` 和 `appos.dmg`，三者均须可挂载。若素材只有加密的 `*.dmg.aea`，可用 `ipsw fw aea <file>.aea -b "<base64 key>" -o <目录>` 解出（`os.dmg`/`systemos.dmg` 各用独立 key；输出为 9.76/5.26 GiB 的 APFS 镜像）。安装 hdiutil、7zz、rsync（`fetch.sh` 要求 PATH 中的 `7zz` 能在本机运行：M1 需 arm64 的 7zz，26.06 实测可用，x64 版在 Apple Silicon 上会报 bad CPU type）。运行 `python3 tools/miro.py "$cfg" fetch`。核对 userland 仓库下 ios26 的 rootfs、system.manifest、cryptex、cryptex-app 和 dyld 缓存。
 2. 按上游 userland/build.sh 准备 xnu-clang、签名工具和对应 SDK（本机已有的 `xnu-deps` 可直接软链到 `hackios-xnu-kernel/xnu-deps`）。检查 `fw-gpu`、`fw-camera`、`fw-iris`、`fw-audio` 等输入。注意 build.sh 以自身所在目录为基准读 `../fw-*`，即应放在 `hackios-xnu-userland/fw-*/`（不是 `miro-build/fw-*/`）：`fw-gpu/gen80000_zap.mbn`、`fw-iris/vpu35_4v.mbn`、`fw-audio/adsp.mdt` 等。`fw-camera/` 必须含原厂 `com.qti.sensormodule.annibale_sunny_ov20b40_front_i.bin`、`com.qti.sensormodule.annibale_aac_ovx8000_wide_i.bin` 及对应 `com.qti.tuned.*`，缺了会在编译中途 `exit 1`（无原始标定时只能像下节那样跳过相机段做流水线验证）。按本机模块选取校准和固件。上游相机规则包含 annibale 的传感器名，不可把其他机型的校准直接套到 miro。需逐项核对启动服务、注入配置和硬件资源。
-3. 在 macOS 运行 `python3 tools/miro.py "$cfg" stage`。上游构建暂存树、stage0 和 `userland/system26.apfs`，另有自动定容的 `root26.apfs`。系统卷以 manifest 保留属主与权限，原 launchd 保存为 launchd.ios。此处的 system26.apfs 就是上游 System 产物。确认输出及日志后再使用。不能把它塞入 4 MiB rdimage。
+3. 在 macOS 运行 `python3 tools/miro.py "$cfg" stage --firmware /path/to/miro-files`。上游构建暂存树、stage0 和 `userland/system26.apfs`，另有自动定容的 `root26.apfs`。系统卷以 manifest 保留属主与权限，原 launchd 保存为 launchd.ios。此处的 system26.apfs 就是上游 System 产物。确认输出及日志后再使用。不能把它塞入 4 MiB rdimage。
 4. 若已有完整的 System 暂存树，配置 `system_tree` 和 `manifest` 后可单独运行 `python3 tools/miro.py "$cfg" system`，得到 `out/system.apfs`。需要已经安装 stage0 的 sysroot，不能用原始 rootfs 代替。注意上游 `build.sh` 打包完成后会删除 `userland/sysroot/`，只保留 `obj/`、`root26.apfs` 和 `system26.apfs`（2026-12-22 实测 system26.apfs 11,076,562,944 B = 2,704,239×4096）；常规流程直接使用 `stage` 产出的 `system26.apfs`，`miro.py system` 只在另行保留的暂存树上使用。
 5. 检查 `root_tree`，核对 sbin/init、etc/rc、etc/inject.conf、lib、LaunchDaemons、fw 和相机表。合入所需的 miro 用户态库后运行 `python3 tools/miro.py "$cfg" root`，以 6144 个块重建 `out/root.apfs`。参阅 [根盘细节](docs/ROOT_APFS.md)。
 
