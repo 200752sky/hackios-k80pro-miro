@@ -7,9 +7,9 @@
 | 原版组件重封装 | rot23 原包拆分、重建 XNUP 和 boot、AVB 哈希校验，输出逐字节相同 |
 | 源码编译 | M1 独立目录编译内核、相机媒体库和两个 Metal 组件，通过本机签名检查 |
 | 候选镜像 | 新内核和三个组件配原根盘其余内容，XNUP 和 boot 打包、哈希检查通过。尚未实机启动 |
-| APFS | 从完整暂存目录生成 24 MiB 根盘。System 仅以合成目录测试打包，未验证整套 23G90 系统生成 |
+| APFS | 从完整暂存目录生成 24 MiB 根盘。2026-12-22 在 M1 上用解密后的 23G90 `os.dmg`/`systemos.dmg`/`appos.dmg` 实跑 `fetch → stage`：生成 `root26.apfs`（4,194,304 B，sha256 `4a7bd885…`）和整套 `system26.apfs`（11,076,562,944 B = 2,704,239×4096，sha256 `6f7159d7…`）。该次为流水线验证（缺原厂相机标定，跳过相机 fw 段），详见「2026-12-22 M1 实测记录」 |
 
-构建机使用 macOS、Xcode 的 iPhoneOS SDK、GNU make（命令名 `gmake`）、`nproc`、Git、Python 3.10+。APFS 和封装也可在 Linux/WSL 运行，使用支持大小写、符号链接、权限和硬链接的文件系统。上游脚本有未加引号的路径，工作目录避免空格。Windows 克隆时使用 `git -c core.autocrlf=false clone`。保留所有本地配置、固件、密钥和产物在仓库之外。
+构建机使用 macOS、Xcode 的 iPhoneOS SDK、GNU make（命令名 `gmake`）、`nproc`、Git、Python 3.9+（M1 实测 3.9.6 可用）。APFS 和封装也可在 Linux/WSL 运行，使用支持大小写、符号链接、权限和硬链接的文件系统。上游脚本有未加引号的路径，工作目录避免空格。Windows 克隆时使用 `git -c core.autocrlf=false clone`。保留所有本地配置、固件、密钥和产物在仓库之外。
 
 ```sh
 mkdir ../miro-build
@@ -85,10 +85,10 @@ python3 scripts/rebuild_root_apfs.py "$b/hackios-xnu-userland/tools/apfs" \
 
 这条路径需要另备完整材料。在新工作目录运行，上游脚本会重建自己的暂存目录。不要用已有数据目录、软链接或原件当作暂存目录。
 
-1. 在配置的 `ipsw_dir` 放置有权使用的 iPhone18,3 23G90 的 `os.dmg`、`systemos.dmg` 和 `appos.dmg`，三者均须可挂载。安装 hdiutil、7zz、rsync。运行 `python3 tools/miro.py "$cfg" fetch`。核对 userland 仓库下 ios26 的 rootfs、system.manifest、cryptex、cryptex-app 和 dyld 缓存。
-2. 按上游 userland/build.sh 准备 xnu-clang、签名工具和对应 SDK。检查 `fw-gpu`、`fw-camera`、`fw-iris`、`fw-audio` 等输入。按本机模块选取校准和固件。上游相机规则包含 annibale 的传感器名，不可把其他机型的校准直接套到 miro。需逐项核对启动服务、注入配置和硬件资源。
+1. 在配置的 `ipsw_dir` 放置有权使用的 iPhone18,3 23G90 的 `os.dmg`、`systemos.dmg` 和 `appos.dmg`，三者均须可挂载。若素材只有加密的 `*.dmg.aea`，可用 `ipsw fw aea <file>.aea -b "<base64 key>" -o <目录>` 解出（`os.dmg`/`systemos.dmg` 各用独立 key；输出为 9.76/5.26 GiB 的 APFS 镜像）。安装 hdiutil、7zz、rsync（`fetch.sh` 要求 PATH 中的 `7zz` 能在本机运行：M1 需 arm64 的 7zz，26.06 实测可用，x64 版在 Apple Silicon 上会报 bad CPU type）。运行 `python3 tools/miro.py "$cfg" fetch`。核对 userland 仓库下 ios26 的 rootfs、system.manifest、cryptex、cryptex-app 和 dyld 缓存。
+2. 按上游 userland/build.sh 准备 xnu-clang、签名工具和对应 SDK（本机已有的 `xnu-deps` 可直接软链到 `hackios-xnu-kernel/xnu-deps`）。检查 `fw-gpu`、`fw-camera`、`fw-iris`、`fw-audio` 等输入。注意 build.sh 以自身所在目录为基准读 `../fw-*`，即应放在 `hackios-xnu-userland/fw-*/`（不是 `miro-build/fw-*/`）：`fw-gpu/gen80000_zap.mbn`、`fw-iris/vpu35_4v.mbn`、`fw-audio/adsp.mdt` 等。`fw-camera/` 必须含原厂 `com.qti.sensormodule.annibale_sunny_ov20b40_front_i.bin`、`com.qti.sensormodule.annibale_aac_ovx8000_wide_i.bin` 及对应 `com.qti.tuned.*`，缺了会在编译中途 `exit 1`（无原始标定时只能像下节那样跳过相机段做流水线验证）。按本机模块选取校准和固件。上游相机规则包含 annibale 的传感器名，不可把其他机型的校准直接套到 miro。需逐项核对启动服务、注入配置和硬件资源。
 3. 在 macOS 运行 `python3 tools/miro.py "$cfg" stage`。上游构建暂存树、stage0 和 `userland/system26.apfs`，另有自动定容的 `root26.apfs`。系统卷以 manifest 保留属主与权限，原 launchd 保存为 launchd.ios。此处的 system26.apfs 就是上游 System 产物。确认输出及日志后再使用。不能把它塞入 4 MiB rdimage。
-4. 若已有完整的 System 暂存树，配置 `system_tree` 和 `manifest` 后可单独运行 `python3 tools/miro.py "$cfg" system`，得到 `out/system.apfs`。需要已经安装 stage0 的 sysroot，不能用原始 rootfs 代替。
+4. 若已有完整的 System 暂存树，配置 `system_tree` 和 `manifest` 后可单独运行 `python3 tools/miro.py "$cfg" system`，得到 `out/system.apfs`。需要已经安装 stage0 的 sysroot，不能用原始 rootfs 代替。注意上游 `build.sh` 打包完成后会删除 `userland/sysroot/`，只保留 `obj/`、`root26.apfs` 和 `system26.apfs`（2026-12-22 实测 system26.apfs 11,076,562,944 B = 2,704,239×4096）；常规流程直接使用 `stage` 产出的 `system26.apfs`，`miro.py system` 只在另行保留的暂存树上使用。
 5. 检查 `root_tree`，核对 sbin/init、etc/rc、etc/inject.conf、lib、LaunchDaemons、fw 和相机表。合入所需的 miro 用户态库后运行 `python3 tools/miro.py "$cfg" root`，以 6144 个块重建 `out/root.apfs`。参阅 [根盘细节](docs/ROOT_APFS.md)。
 
 完整的 K80 Pro 预置资源、应用和本机固件未随仓库发布。上游默认配置不能保证还原实机全部功能。系统卷制作和已有设备的数据迁移是两个独立步骤。
@@ -101,3 +101,25 @@ python3 tools/check_release.py /path/to/original-boot.img \
 ```
 
 在临时目录检查原包拆装、拒绝覆盖和合成 System 打包。验收设备前请阅读 [安装、双系统与恢复](INSTALL.md)。
+
+## 2026-12-22 M1 实测记录（system 卷从零生成）
+
+环境：M1（macOS 27.0.1）、Xcode iPhoneOS SDK 27.3、Python 3.9.6、Git、rsync、hdiutil、7zz 26.06（arm64）、SDK 依赖目录 `xnu-deps`（软链到原 `~/hackios-xnu-kernel/xnu-deps`）。M1 无 GitHub 直连，`prepare.py` 用 `MIRO_KERNEL_URL` / `MIRO_USERLAND_URL` / `XNU_URL` 指向本机镜像完成。工作目录 `~/miro-build`。
+
+1. **prepare**：`python3 k80rel/tools/prepare.py config.json` → 内核 832b78b + 12-16/18 覆盖层 + `miro-overlay.patch` + `kernel/` + `xnu26/apply.sh`（xnu-12377.121.6 + 92 pieces）+ `rot23-timebase.patch` + `boot-defaults.patch`；用户态 481e41f + `userland/` 覆盖层。成功（内核 138 MiB、用户态 12 MiB）。
+2. **输入镜像**（`~/miro-build/inputs/23G90/`，`file` 均为 Apple File System (APFS), blocksize 4096）：
+   - `os.dmg` 9,758,048,256 B sha256 `6fd8b6cfea6cdca8b3ef6e6e5847cd12f7a301207cd8c31b1877600d3dfcb2e7`（由 `os.dmg.aea` 解密）
+   - `systemos.dmg` 5,261,754,368 B sha256 `48f22bc4e265db11d42f5604f36e77cbac94b5ab372ecf9dceb88079a1aa346d`（此前只有 `systemos.dmg.aea`；用 `systemos183.key` + `ipsw fw aea` 解出）
+   - `appos.dmg` 14,680,064 B sha256 `a2feda1141c5ee58eb0fd75660b95a3ba69b52c95f2ecf2eaa2dc4a14bf7ec2b`
+3. **fetch**：`miro.py config.json fetch` → `rootfs.slt` + `system.manifest` + `var.skel`；挂载三镜像后 rsync：`done: 14G rootfs, 5.9G cryptex, 15M App cryptex, 5.9G dyld shared cache`。
+4. **stage**（`build.sh` env `SYSTEM=1 COMPILE_ONLY="" FLASHBOOT_ONLY=""`）：
+   - `compile_targets.py: 59 targets verified (59 compiled, 0 cached up-to-date)`
+   - `mkapfs.py: root26.apfs: 1024 blocks of 4096 bytes, 383 free` → 4,194,304 B sha256 `4a7bd88523f53e6780addc42b0567b813e9796ee041ef3f2ea1e2f88f3b1ab9a`
+   - `mkapfs.py: system26.apfs: 2704239 blocks of 4096 bytes, 256 free` → 11,076,562,944 B sha256 `6f7159d7592596eb0f45cf88e6bb22f4633a6e641611972d68ff8d3a6135fac4`（offset 0x20 为 `NXSB`，block size 4096，block count 0x29436f ✓）
+   - `build.sh` 完成后不保留 `sysroot/`（只留 `obj/` 与镜像），因此 `miro.py system` 此次未单独执行；`stage` 内的 system26.apfs 就是同一套 `System=<sysroot>,manifest=<manifest>` 打包。
+
+**本次为流水线验证，与生产镜像的差异（勿作实机包）：**
+- `../fw-camera/` 原始 K90 传感器标定（`com.qti.sensormodule.annibale_sunny_ov20b40_front_i.bin`、`com.qti.sensormodule.annibale_aac_ovx8000_wide_i.bin` 及对应 `com.qti.tuned.*`）不在本机；`build.sh` 原本会 `exit 1`。本次只在 M1 的临时工作树把该检查改为「缺失则打日志并 `continue`」（`build.sh.orig` 已备份），跳过相机 tab/isp 生成。
+- `fw-gpu/gen80000_zap.mbn`、`fw-iris/vpu35_4v.mbn` 在本次 stage 启动后才放到 `~/miro-build/hackios-xnu-userland/fw-gpu|fw-iris`，未参与本次镜像（日志：`fw/: 5 files from ../fw-*: none present, absent: gpu camera audio`）；`fw-audio` 仍缺。
+- 补齐 `fw-gpu`、`fw-camera`、`fw-audio`（及 miro 本机校准）后重跑 `stage` 才得到可用镜像。
+- `hdiutil attach` 在 macOS 27 上只打印弃用警告，功能正常。
