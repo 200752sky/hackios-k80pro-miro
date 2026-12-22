@@ -10,6 +10,8 @@
 请先阅读 https://github.com/fangliyan473-svg/hackios-redmi-k80Pro-miro 中的 README.md 和 docs/CURRENT_STATUS_20261220.md，先确认目标机型、电脑系统、已有合法材料和最小目标，只读检查设备并提醒备份后，按里程碑引导我推进；写入前先等我确认。
 ```
 
+[root.apfs 根盘工具与使用说明](docs/ROOT_APFS.md)涵盖从本机启动镜像提取、校验、重建根盘和替换 XNUP 中的 ramdisk。
+
 ## 支持状态
 
 ✅ 可用　🟡 部分/实验中　❌ 未实现

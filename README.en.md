@@ -10,6 +10,8 @@ If you use an AI coding assistant, send this one line:
 Read README.md and docs/CURRENT_STATUS_20261220.md in https://github.com/fangliyan473-svg/hackios-redmi-k80Pro-miro first; confirm my target model, host OS, legally available materials and minimum goal, inspect the device read-only and remind me to back up, then guide me by milestones; wait for my confirmation before writes.
 ```
 
+See the [root.apfs guide (Chinese)](docs/ROOT_APFS.md) to extract, verify and rebuild the local boot volume and replace the XNUP ramdisk.
+
 ## Status
 
 ✅ Working　🟡 Partial/experimental　❌ Not implemented
