@@ -6,7 +6,7 @@
 
 [源码、APFS 与启动包构建](BUILD.md) · [安装、备份、双系统与恢复](INSTALL.md) · [12 月 22 日源码与验证范围](patches-local/current-20261222/README.md)
 
-已验证原版启动包拆装后逐字节一致。重编内核与媒体组件仍待实机验收。首次分区安装和完整系统卷生成尚未通过端到端验证。
+已验证原版启动包拆装后逐字节一致。重编内核与媒体组件仍待实机验收。首次分区安装尚未验证；**源码级 System 卷（`system26.apfs`）已实测从 23G90 原始镜像经 `fetch → stage` 生成通过（2026-12-22 M1，流水线验证级：跳过缺失的相机固件段、产物不可刷机）**，见 [BUILD.md](BUILD.md)；候选镜像尚未实机启动。
 
 ## 让 AI Agent 引导
 
@@ -42,7 +42,7 @@
 ## 当前状态摘要
 
 - 系统已进入可用阶段，但游戏、蓝牙、音频和复杂安装负载仍有未闭环问题。
-- 最新验证与限制记录见 [docs/](docs/)；源码补丁见 [patches-local/](patches-local/)，分析与实验脚本见 [scripts/](scripts/)。
+- 最新验证与限制记录见 [docs/](docs/)；源码补丁见 [patches-local/](patches-local/)，常规工具脚本见 [scripts/](scripts/)（仅使用 `BUILD.md` 列出的入口），历史实验脚本归档在 [scripts/legacy/](scripts/legacy/)（含旧电脑绝对路径，仅供查阅）。
 - 刷机或写入分区前请完整备份，风险自负。
 
 ## 许可与致谢

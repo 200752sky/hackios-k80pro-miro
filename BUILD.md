@@ -17,7 +17,7 @@ cp config/miro.example.json ../miro-build/config.json
 cfg=../miro-build/config.json
 ```
 
-编辑 [配置模板](config/miro.example.json) 的本地副本。路径相对配置文件解析。跨主机使用时各自维护副本。历史 `scripts/` 下的实验脚本可能引用旧电脑路径或改写文件，常规构建只使用本页列出的入口。
+编辑 [配置模板](config/miro.example.json) 的本地副本。路径相对配置文件解析。跨主机使用时各自维护副本。历史实验脚本已归档到 `scripts/legacy/`（仍含旧电脑绝对路径，仅供查阅，不参与构建；常规构建只使用本页列出的入口）。
 
 ## 一、已有启动包的用户
 

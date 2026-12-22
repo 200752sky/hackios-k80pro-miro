@@ -2,7 +2,7 @@
 """Add the iOS 26 / miro-ios26 skeleton to UniXNU without touching the iOS 17 setup."""
 import os, shutil, subprocess, sys, tomllib
 
-U = '/home/g12233/UniXNU'
+U = os.environ.get('UNIXNU', os.path.expanduser('~/UniXNU'))
 DEV = U + '/devices.toml'
 PROFILE = U + '/profiles/os/ios-26.6.2-23G90'
 IOS17 = U + '/profiles/os/ipados-17.7.11-21H461/profile.toml'

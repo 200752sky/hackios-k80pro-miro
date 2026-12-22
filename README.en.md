@@ -6,7 +6,7 @@ This repository records board adaptation, patches, validation and known limitati
 
 [Build guide](BUILD.md) · [Installation, backups, dual boot and recovery](INSTALL.md) · [Source and validation notes](patches-local/current-20261222/README.md) (Chinese)
 
-Repacking the original components reproduced the original boot image byte for byte. The rebuilt kernel and media components still need device testing. First installation and full System volume generation remain unverified.
+Repacking the original components reproduced the original boot image byte for byte. The rebuilt kernel and media components still need device testing. First installation remains unverified; **a full System volume (`system26.apfs`) has been generated from the original 23G90 images through `fetch → stage` (2026-12-22, M1; pipeline-level validation only: camera firmware was skipped and the image is not bootable)** — see [BUILD.md](BUILD.md). The candidate boot image has not been tested on a device.
 
 ## Ask an AI agent to guide you
 
