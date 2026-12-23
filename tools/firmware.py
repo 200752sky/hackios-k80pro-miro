@@ -4,6 +4,7 @@ import argparse
 import adsp
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -133,7 +134,13 @@ def stage(user, env, source, tools, audio):
             (Path(tmp) / name).write_bytes(data)
         sibling.write(text)
         sibling.flush()
-        subprocess.run(["bash", sibling.name], env=dict(env, MIRO_FW=tmp, ADSP=""), check=True)
+        run_env = dict(env, MIRO_FW=tmp, ADSP="")
+        # MIRO_COMPILE_ONLY=1 stages root/ and stops before the multi-GiB APFS images
+        # (the 11 GiB system26.apfs is built separately, or the three stock DMGs are written instead).
+        if os.environ.get("MIRO_COMPILE_ONLY") == "1":
+            run_env["COMPILE_ONLY"] = "1"
+            run_env.pop("SYSTEM", None)
+        subprocess.run(["bash", sibling.name], env=run_env, check=True)
         for name, data in files.items():
             require((script.parent / "root/fw" / name).read_bytes() == data, name)
 

@@ -1,0 +1,144 @@
+name: images
+
+# Build the RAM-disk root (root.apfs, 24 MiB) and the three media components on a
+# GitHub-hosted macOS runner, starting from the 23G90 IPSW members fetched from Apple
+# inside the runner and the device-local firmware release asset (inputs-v1).
+# The 11 GiB system26.apfs is intentionally not produced here: the K90 layout writes
+# the decrypted os.dmg + systemos.dmg + appos.dmg straight into the darwin partition.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/images.yml"
+      - "tools/firmware.py"
+      - "tools/build_media.sh"
+      - "tools/miro.py"
+      - "ci/**"
+
+jobs:
+  images:
+    runs-on: macos-26
+    timeout-minutes: 350
+    env:
+      NO_WIFI: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode, tools and disk space
+        run: |
+          if [ -d /Applications/Xcode_26.5.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.5.app
+          elif [ -d /Applications/Xcode_26.6.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.6.app
+          fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          brew install make unifdef sevenzip
+          mkdir -p "$HOME/bin"
+          printf '#!/bin/sh\necho "$(sysctl -n hw.ncpu)"\n' > "$HOME/bin/nproc"
+          chmod +x "$HOME/bin/nproc"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix sevenzip)/bin" >> "$GITHUB_PATH" || true
+          which 7zz 7z || ls "$(brew --prefix sevenzip)/bin" || true
+          python3 -m pip install --break-system-packages -q cryptography || python3 -m pip install --user -q cryptography
+          df -h /
+          df -H /
+
+      - name: Prepare source trees (kernel 832b78b + userland 481e41f + overlays)
+        run: |
+          set -o pipefail
+          python3 tools/prepare.py ci/config.json 2>&1 | tee prepare.log
+
+      - name: Fetch device firmware inputs (private release asset)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p inputs
+          gh release download inputs-v1 --repo "$GITHUB_REPOSITORY" \
+            --pattern miro-firmware-inputs.tar.gz -O inputs/miro-firmware-inputs.tar.gz
+          tar xzf inputs/miro-firmware-inputs.tar.gz -C inputs
+          mkdir -p inputs/firmware/miro-src
+          cp inputs/firmware/gen80000_*.fw inputs/firmware/gen80000_*.bin inputs/firmware/gen80000_*.mbn inputs/firmware/vpu35_4v.mbn inputs/firmware/miro-src/
+          cp inputs/firmware/com.qti.sensormodule.miro_sunny_ov20b40_front_i.bin inputs/firmware/miro-src/ov20b40_front.bin
+          cp inputs/firmware/com.qti.sensormodule.miro_sunny_ovx8000_wide_i.bin inputs/firmware/miro-src/ovx8000_wide.bin
+          ls -l inputs/firmware/miro-src
+
+      - name: Fetch and decrypt the 23G90 IPSW members
+        run: |
+          set -e
+          URL=https://updates.cdn-apple.com/2026SummerFCS/c2f9fa07-0acc-4038-99f4-d7a4b1ac9c06/iPhone18,3_26.6.2_23G90_Restore.ipsw
+          mkdir -p dl inputs/23G90
+          curl -fL --retry 5 -o dl/ipsw.zip "$URL"
+          unzip -o -q dl/ipsw.zip "094-96558-090.dmg.aea" "094-95851-092.dmg.aea" "094-96441-094.dmg" -d dl
+          rm -f dl/ipsw.zip
+          command -v aea || ls -l /usr/bin/aea
+          k=$(python3 ci/ipsw/aea-key.py dl/094-96558-090.dmg.aea)
+          aea decrypt -i dl/094-96558-090.dmg.aea -o inputs/23G90/os.dmg -key-value "base64:$k"
+          rm -f dl/094-96558-090.dmg.aea
+          k=$(python3 ci/ipsw/aea-key.py dl/094-95851-092.dmg.aea)
+          aea decrypt -i dl/094-95851-092.dmg.aea -o inputs/23G90/systemos.dmg -key-value "base64:$k"
+          rm -f dl/094-95851-092.dmg.aea
+          cp dl/094-96441-094.dmg inputs/23G90/appos.dmg
+          rm -f dl/094-96441-094.dmg
+          ls -l inputs/23G90
+          df -h /
+
+      - name: Extract 23G90 files (fetch.sh)
+        run: |
+          set -o pipefail
+          python3 tools/miro.py ci/config.json fetch > fetch.log 2>&1 || { tail -60 fetch.log; exit 1; }
+          tail -8 fetch.log
+          df -h /
+
+      - name: Build media components
+        run: |
+          set -o pipefail
+          python3 tools/miro.py ci/config.json media > media.log 2>&1 || { tail -60 media.log; exit 1; }
+          tail -8 media.log
+          ls -l out/media
+
+      - name: Stage userland root with miro firmware (compile only)
+        run: |
+          set -o pipefail
+          MIRO_COMPILE_ONLY=1 python3 - > stage.log 2>&1 <<'PY' || { tail -80 stage.log; exit 1; }
+          import json, os, sys
+          from pathlib import Path
+          sys.path.insert(0, "tools")
+          import firmware
+          cfg_path = Path("ci/config.json").resolve()
+          cfg = json.loads(cfg_path.read_text())
+          c = {k: (cfg_path.parent / Path(v)).resolve() for k, v in cfg.items()}
+          user = c["userland_tree"]
+          env = dict(os.environ, IPSW_DIR=str(c["ipsw_dir"]), IOS=str(user / "ios26"),
+                     SYSTEM="1", COMPILE_ONLY="", FLASHBOOT_ONLY="")
+          firmware.stage(user, env, Path("inputs/firmware/miro-src").resolve(),
+                         c["kernel_tree"] / "tools", None)
+          PY
+          tail -12 stage.log
+          ls -l hackios-xnu-userland/userland/root | head
+          ls -l hackios-xnu-userland/userland/root/fw | head -30
+
+      - name: Pack root.apfs (24 MiB annibale root)
+        run: |
+          set -o pipefail
+          python3 tools/miro.py ci/config.json root > root.log 2>&1 || { tail -40 root.log; exit 1; }
+          tail -5 root.log
+          ls -l out/root.apfs
+          shasum -a 256 out/root.apfs out/media/*
+          df -h /
+
+      - name: Upload root and media artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: miro-images
+          path: |
+            out/root.apfs
+            out/media/*
+            *.log
+          if-no-files-found: warn
+          retention-days: 14
