@@ -8,6 +8,11 @@ name: images
 
 on:
   workflow_dispatch:
+    inputs:
+      launchd_cache:
+        description: "launchd cache: selective (minimal + BT/chronod jobs) or merged (Dec-16 full cache)"
+        default: "selective"
+        required: false
   push:
     branches: [main]
     paths:
@@ -16,6 +21,12 @@ on:
       - "tools/build_media.sh"
       - "tools/miro.py"
       - "ci/**"
+      - "scripts/add_bt_jobs.py"
+      - "scripts/add_var_skel.py"
+      - "scripts/bluetooth_jobs.plist"
+      - "scripts/extra_jobs.plist"
+      - "scripts/libEDR.plist"
+      - "patches-local/current-20261216/root/**"
 
 jobs:
   images:
@@ -132,12 +143,32 @@ jobs:
           ls -l hackios-xnu-userland/userland/root/lib/libannibaleair.dylib
           shasum -a 256 inputs/libannibaleair.dylib
 
-      - name: Install BlueTool replacement and Bluetooth launchd jobs
+      - name: Install BlueTool replacement and launchd jobs
+        env:
+          LAUNCHD_CACHE: ${{ inputs.launchd_cache || 'selective' }}
         run: |
           install -m 0755 inputs/bluetool hackios-xnu-userland/userland/root/bin/bluetool
-          python3 scripts/add_bt_jobs.py hackios-xnu-userland/userland/root/xpc/launchd.plist scripts/bluetooth_jobs.plist
+          if [ "$LAUNCHD_CACHE" = "merged" ]; then
+            cp patches-local/current-20261216/root/launchd_merged_bluetool.plist \
+              hackios-xnu-userland/userland/root/xpc/launchd.plist
+            cp patches-local/current-20261216/root/BlueTool_current.plist \
+              hackios-xnu-userland/userland/root/LaunchDaemons/com.apple.BlueTool.plist
+            echo "launchd cache: merged Dec-16 cache with Bluetooth/BlueTool/chronod jobs"
+          else
+            python3 scripts/add_bt_jobs.py hackios-xnu-userland/userland/root/xpc/launchd.plist \
+              scripts/bluetooth_jobs.plist scripts/extra_jobs.plist
+            echo "launchd cache: selective jobs added"
+          fi
           ls -l hackios-xnu-userland/userland/root/bin/bluetool
           shasum -a 256 inputs/bluetool
+
+      - name: Install the EDR brightness plist and register it in var.skel
+        run: |
+          mkdir -p hackios-xnu-userland/userland/root/var/preferences
+          install -m 0644 scripts/libEDR.plist hackios-xnu-userland/userland/root/var/preferences/com.apple.libEDR.plist
+          python3 scripts/add_var_skel.py hackios-xnu-userland/userland/root/etc/var.skel \
+            /private/var/preferences/com.apple.libEDR.plist /var/preferences/com.apple.libEDR.plist
+          shasum -a 256 scripts/libEDR.plist
 
       - name: Pack root.apfs (24 MiB annibale root)
         run: |
