@@ -62,6 +62,8 @@ jobs:
             --pattern miro-firmware-inputs.tar.gz -O inputs/miro-firmware-inputs.tar.gz
           gh release download inputs-v1 --repo "$GITHUB_REPOSITORY" \
             --pattern libannibaleair.dylib -O inputs/libannibaleair.dylib
+          gh release download inputs-v1 --repo "$GITHUB_REPOSITORY" \
+            --pattern bluetool -O inputs/bluetool
           tar xzf inputs/miro-firmware-inputs.tar.gz -C inputs
           mkdir -p inputs/firmware/miro-src
           find inputs/firmware -maxdepth 1 -type f -exec cp {} inputs/firmware/miro-src/ \;
@@ -129,6 +131,13 @@ jobs:
           install -m 0755 inputs/libannibaleair.dylib hackios-xnu-userland/userland/root/lib/libannibaleair.dylib
           ls -l hackios-xnu-userland/userland/root/lib/libannibaleair.dylib
           shasum -a 256 inputs/libannibaleair.dylib
+
+      - name: Install BlueTool replacement and Bluetooth launchd jobs
+        run: |
+          install -m 0755 inputs/bluetool hackios-xnu-userland/userland/root/bin/bluetool
+          python3 scripts/add_bt_jobs.py hackios-xnu-userland/userland/root/xpc/launchd.plist scripts/bluetooth_jobs.plist
+          ls -l hackios-xnu-userland/userland/root/bin/bluetool
+          shasum -a 256 inputs/bluetool
 
       - name: Pack root.apfs (24 MiB annibale root)
         run: |
