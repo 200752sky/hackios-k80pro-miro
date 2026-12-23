@@ -1,0 +1,106 @@
+name: kernel
+
+# Build the miro XNU kernel (mach.development.bcm2837) on a GitHub-hosted macOS runner
+# from the pinned 832b78b kernel tree plus the miro overlays in this repository.
+# See BUILD.md (route 2) and tools/prepare.py. First pass skips ath12k (NO_WIFI=1);
+# the Wi-Fi driver object is added in a later workflow once bring-up passes.
+
+on:
+  workflow_dispatch:
+    inputs:
+      no_wifi:
+        description: "1 = skip ath12k.o (no Wi-Fi driver object linked)"
+        default: "1"
+        required: false
+  push:
+    branches: [main]
+    paths:
+      - "patches-local/**"
+      - "tools/prepare.py"
+      - "tools/miro.py"
+      - "ci/**"
+      - ".github/workflows/kernel.yml"
+
+jobs:
+  kernel:
+    runs-on: macos-26
+    timeout-minutes: 350
+    env:
+      NO_WIFI: ${{ inputs.no_wifi || '1' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode and report toolchain
+        run: |
+          if [ -d /Applications/Xcode_26.5.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.5.app
+          elif [ -d /Applications/Xcode_26.6.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.6.app
+          fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          sw_vers
+          uname -m
+
+      - name: Install build tools
+        run: |
+          brew install make unifdef
+          mkdir -p "$HOME/bin"
+          printf '#!/bin/sh\necho "$(sysctl -n hw.ncpu)"\n' > "$HOME/bin/nproc"
+          chmod +x "$HOME/bin/nproc"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          gmake --version 2>/dev/null | head -1 || true
+
+      - name: Prepare source trees (kernel 832b78b + userland 481e41f + overlays)
+        run: |
+          set -o pipefail
+          python3 tools/prepare.py ci/config.json 2>&1 | tee prepare.log
+
+      - name: XNU deps stage 1
+        run: |
+          cd hackios-xnu-kernel
+          set -o pipefail
+          bash xnu26/deps-macos.sh --stage1 2>&1 | tee "$GITHUB_WORKSPACE/deps1.log"
+
+      - name: Export kernel headers
+        run: |
+          cd hackios-xnu-kernel
+          set -o pipefail
+          bash xnu26/build-macos.sh exporthdrs installhdrs > "$GITHUB_WORKSPACE/exporthdrs.log" 2>&1 \
+            || { tail -80 "$GITHUB_WORKSPACE/exporthdrs.log"; exit 1; }
+          tail -5 "$GITHUB_WORKSPACE/exporthdrs.log"
+
+      - name: XNU deps stage 2
+        run: |
+          cd hackios-xnu-kernel
+          set -o pipefail
+          bash xnu26/deps-macos.sh --stage2 2>&1 | tee "$GITHUB_WORKSPACE/deps2.log"
+
+      - name: Build kernel (miro overlay)
+        run: |
+          set -o pipefail
+          mkdir -p hackios-xnu-kernel/xnu-src/xnu-12377.121.6/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT
+          python3 tools/miro.py ci/config.json kernel > kernel-build.log 2>&1 \
+            || { tail -100 kernel-build.log; exit 1; }
+          tail -10 kernel-build.log
+          ls -l hackios-xnu-kernel/xnu-src/xnu-12377.121.6/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.* || true
+
+      - name: Report kernel
+        if: always()
+        run: |
+          OBJ=hackios-xnu-kernel/xnu-src/xnu-12377.121.6/BUILD/obj/DEVELOPMENT_ARM64_BCM2837
+          ls -l "$OBJ"/mach.* 2>/dev/null || true
+          shasum -a 256 "$OBJ"/mach.* 2>/dev/null || true
+
+      - name: Upload kernel artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: miro-kernel
+          path: |
+            hackios-xnu-kernel/xnu-src/xnu-12377.121.6/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.*
+            *.log
+          if-no-files-found: warn
+          retention-days: 14

@@ -12,7 +12,7 @@ OVERLAY = Path(__file__).resolve().parents[1] / "board/uefi"
 REV = "42fe563791e51bf5500c2e470ed294ca0c94b97c"
 DEPS = {
     "Mu_Basecore": "cfb93724a06ff86ff5ba971413368a7809ee42a5",
-    "Binaries": "d020dbdda9fc28079fd5360081656f456e16d8ea",
+    "Binaries": "029e6162365869a4388045bf38b7bbbd2e569da3",
     "Common/Mu": "566cf5c8c2c8adf8e1a337ced1d147bc6246856f",
     "Common/Mu_OEM_Sample": "9292f9254adb94c5e5bb09a370b9662fcd66a953",
     "Silicium-ACPI": "2d465ad77c25de908f0ec7bdfcb57f865b61233c",
@@ -22,9 +22,9 @@ INPUTS = {
     "Binaries/dada/QcomPkg/Drivers/UFSDxe/UFSDxe.miro.efi":
         "1d37e8d788b63a567d3c880f73ced9b103c7a31ed66138b3724bbb3d5cd6e9e6",
     "Platforms/Xiaomi/miro2Pkg/FdtBlob/sm8750-xiaomi-miro.dtb":
-        "b468d23c583792c9c70ce04644c93a94aeebd0a174c0b2b4e98239bd89350fa9",
+        "e40282fdef3c244d6467731163e74ca64dd00fe574c87957d3a3fedf7c719cc0",
     "UniXNUPkg/Application/UniXNU/loader-phone.efi":
-        "226c3e52c80906c662937232510f7b309ca3cdb39b3dd1b6f44452dd6bc7a72d",
+        "9cba70e0e7e4a492a5c77c80234445a1b17fc823006591f6ce1b6440b86b8a55",
 }
 
 
@@ -92,6 +92,8 @@ def main():
     pkg = root / "Platforms/Xiaomi/miro2Pkg"
     run(pkg / "AcpiTables", sys.executable, "gen_acpi.py")
     run(pkg / "AcpiTables", "iasl", "DSDT.asl")
+    # Fetch external binary dependencies (Mu-Basetools, onecrypto-bin) on a fresh build tree.
+    run(pkg, sys.executable, "DeviceBuild.py", "--update")
     run(root, sys.executable, pkg / "DeviceBuild.py", "TARGET=RELEASE", "ENABLE_SECUREBOOT=0",
         "FD_BASE=0xa7100000", "FD_SIZE=0x300000", "FD_BLOCKS=0x300", "DEVICE_MODEL=0")
     data = (root / "Build/miro2Pkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd").read_bytes()

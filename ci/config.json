@@ -1,0 +1,16 @@
+{
+  "kernel_tree": "../hackios-xnu-kernel",
+  "userland_tree": "../hackios-xnu-userland",
+  "ipsw_dir": "../inputs/23G90",
+  "root_tree": "../hackios-xnu-userland/userland/root",
+  "system_tree": "../inputs/sysroot",
+  "manifest": "../hackios-xnu-userland/ios26/system.manifest",
+  "kernel": "../inputs/kernel.macho",
+  "root": "../out/root.apfs",
+  "cmdline": "../inputs/cmdline",
+  "rdimage": "../inputs/rdimage",
+  "reference": "../inputs/reference.img",
+  "uefi": "../inputs/miro.fd",
+  "avbtool": "../hackios-xnu-kernel/prebuilt/avb/avbtool.py",
+  "out": "../out"
+}
