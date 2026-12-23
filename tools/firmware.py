@@ -26,11 +26,19 @@ TABLES = {4: "843031f228bda891d3fdf0d7466f0c79c81f761bbfda3290bc6f2aa55aaf9c5f",
           24: "959abf26d6c543fcab8732698d70b330ab89f874b146441862b8595c6e4481bc"}
 BASE = GPU | {IRIS} | set(CAM)
 OPTIONAL = ISP | {"caldb.bin", "LICENSE.qcom.txt", "NOTICE.qcom.txt"}
+# Additional device files the kernel reads from root.apfs /fw (not required by the
+# minimum boot set above, installed when present in the firmware source directory):
+#   Wi-Fi (Peach native pk driver): amss20.bin, regdb_xiaomi.bin/regdb.bin, bd_o11u.elf,
+#     phy_ucode20.elf, aux_ucode20.elf, qdss_trace_config_v2.cfg, wlan_mac.bin
+#   Bluetooth (Brahma ROM 20): brhbtfw20.tlv, brhbtfw20.ver, brhbtnv20.bin
+EXTRA = {"amss20.bin", "regdb_xiaomi.bin", "regdb.bin", "bd_o11u.elf", "phy_ucode20.elf",
+         "aux_ucode20.elf", "qdss_trace_config_v2.cfg", "wlan_mac.bin",
+         "brhbtfw20.tlv", "brhbtfw20.ver", "brhbtnv20.bin"}
 AUDIO = re.compile(r"adsp\.(?:mdt|b(?:0[2-9]|[1-9][0-9]))")
 
 
 def wanted(name):
-    return name in BASE | OPTIONAL
+    return name in BASE | OPTIONAL | EXTRA
 
 
 def from_image(image):

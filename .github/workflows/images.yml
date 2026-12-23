@@ -62,7 +62,7 @@ jobs:
             --pattern miro-firmware-inputs.tar.gz -O inputs/miro-firmware-inputs.tar.gz
           tar xzf inputs/miro-firmware-inputs.tar.gz -C inputs
           mkdir -p inputs/firmware/miro-src
-          cp inputs/firmware/gen80000_*.fw inputs/firmware/gen80000_*.bin inputs/firmware/gen80000_*.mbn inputs/firmware/vpu35_4v.mbn inputs/firmware/miro-src/
+          find inputs/firmware -maxdepth 1 -type f -exec cp {} inputs/firmware/miro-src/ \;
           cp inputs/firmware/com.qti.sensormodule.miro_sunny_ov20b40_front_i.bin inputs/firmware/miro-src/ov20b40_front.bin
           cp inputs/firmware/com.qti.sensormodule.miro_sunny_ovx8000_wide_i.bin inputs/firmware/miro-src/ovx8000_wide.bin
           ls -l inputs/firmware/miro-src
