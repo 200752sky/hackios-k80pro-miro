@@ -60,6 +60,8 @@ jobs:
           mkdir -p inputs
           gh release download inputs-v1 --repo "$GITHUB_REPOSITORY" \
             --pattern miro-firmware-inputs.tar.gz -O inputs/miro-firmware-inputs.tar.gz
+          gh release download inputs-v1 --repo "$GITHUB_REPOSITORY" \
+            --pattern libannibaleair.dylib -O inputs/libannibaleair.dylib
           tar xzf inputs/miro-firmware-inputs.tar.gz -C inputs
           mkdir -p inputs/firmware/miro-src
           find inputs/firmware -maxdepth 1 -type f -exec cp {} inputs/firmware/miro-src/ \;
@@ -121,6 +123,12 @@ jobs:
           tail -12 stage.log
           ls -l hackios-xnu-userland/userland/root | head
           ls -l hackios-xnu-userland/userland/root/fw | head -30
+
+      - name: Install the AIR compiler library into the root tree
+        run: |
+          install -m 0755 inputs/libannibaleair.dylib hackios-xnu-userland/userland/root/lib/libannibaleair.dylib
+          ls -l hackios-xnu-userland/userland/root/lib/libannibaleair.dylib
+          shasum -a 256 inputs/libannibaleair.dylib
 
       - name: Pack root.apfs (24 MiB annibale root)
         run: |
