@@ -1,5 +1,7 @@
 # REDMI K80 Pro (`miro`) running iOS 26 · experimental port repository
 
+[iris42 camera and microphone validation and sources](patches-local/iris42/README.md)
+
 This repository records board adaptation, patches, validation and known limitations for running HackiOS on REDMI K80 Pro (SM8750). It is experimental and contains source, patches and documentation only; it does not distribute iOS system files or vendor firmware.
 
 ## Build and recovery
@@ -29,8 +31,8 @@ See the [root.apfs guide (Chinese)](docs/ROOT_APFS.md) to extract, verify and re
 | ✅ | Storage and dual boot | APFS data volume, persistent boot menu, Android user data preserved |
 | ✅ | Wi-Fi | 2.4/5 GHz scanning, auto-connect and reconnect after reboot |
 | ✅ | Touch, speaker and buttons | Touch, speaker, volume and auto-lock work |
-| 🟡 | Camera | Rear camera works; front color cast, latency and video mode switching remain |
-| 🟡 | Bluetooth and audio | Bluetooth firmware download can stall; driver now retries bring-up with full ROM-link power cycle; A2DP audio quality still limited |
+| 🟡 | Camera | iris42 reached up to about 60 fps in rear preview and 28–30 fps in recording. Front 2592×1458 capture, tap-to-focus and still orientation were verified |
+| 🟡 | Bluetooth and audio | WCD9395 microphone capture was verified. Bluetooth firmware downloads can still stall, and A2DP quality remains limited |
 | 🟡 | Graphics and performance | Metal, 120 Hz output and PiliPlus video work; 3D-game power/frame-rate and landscape overlays need optimization |
 | 🟡 | 3D games | Honkai Impact 3 downloads, logs in and reaches home; login compute crash and landscape rotation fixed; flicker, input latency and long-run audio loss remain |
 | 🟡 | Battery and thermal | CPU/GPU thermal steps and frequency tables ported; battery near 42 C while charging caps performance; long heavy load not accepted yet |
