@@ -16,6 +16,17 @@
 | UFSDxe.miro.efi | 本机适配的 UFS 驱动，替代默认板型的二进制输入 |
 | sm8750-xiaomi-miro.dtb | 已验证的板级设备树 |
 
+## 自动准备三份输入
+
+在仓库根目录运行。使用自己保存的同版本 miro 双系统 boot.img、原始 FD 或解压后的 FV。工具仅匹配 INPUTS 清单中三个已知文件的长度和完整 SHA-256，不接受其他版本。输出目录必须尚不存在。源包和提取结果保留在本机。
+
+```sh
+python3 tools/uefi_inputs.py /path/to/miro-boot.img ../miro-inputs
+python3 tools/uefi.py /path/to/mu.tar.gz /path/to/prepared-mu ../miro-fd-build --inputs ../miro-inputs
+```
+
+[12 月 23 日实机启动记录](../../docs/BOOT_CHECK_20261223.md)
+
 ## 构建
 
 ```sh

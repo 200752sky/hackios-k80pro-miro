@@ -10,7 +10,7 @@
 | --- | --- |
 | 原版组件重封装 | rot23 原包拆分、重建 XNUP 和 boot、AVB 哈希校验，输出逐字节相同 |
 | 源码编译 | M1 独立目录编译内核、相机媒体库和两个 Metal 组件，通过本机签名检查 |
-| 候选镜像 | 新内核和三个组件配原根盘其余内容，XNUP 和 boot 打包、哈希检查通过。尚未实机启动 |
+| 候选镜像 | 新内核和三个组件配原根盘其余内容，XNUP 和 boot 打包、哈希检查通过。[12 月 23 日重编版已临时启动至桌面](docs/BOOT_CHECK_20261223.md) |
 | APFS | 从完整暂存目录生成 24 MiB 根盘。2026-12-22 在 M1 上用解密后的 23G90 `os.dmg`/`systemos.dmg`/`appos.dmg` 实跑 `fetch → stage`：生成 `root26.apfs`（4,194,304 B，sha256 `4a7bd885…`）和整套 `system26.apfs`（11,076,562,944 B = 2,704,239×4096，sha256 `6f7159d7…`）。该次为流水线验证（缺原厂相机标定，跳过相机 fw 段），详见「2026-12-22 M1 实测记录」 |
 
 构建机使用 macOS、Xcode 的 iPhoneOS SDK、GNU make（命令名 `gmake`）、`nproc`、Git、Python 3.9+（M1 实测 3.9.6 可用）。APFS 和封装也可在 Linux/WSL 运行，使用支持大小写、符号链接、权限和硬链接的文件系统。上游脚本有未加引号的路径，工作目录避免空格。Windows 克隆时使用 `git -c core.autocrlf=false clone`。保留所有本地配置、固件、密钥和产物在仓库之外。
