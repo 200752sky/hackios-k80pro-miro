@@ -2828,13 +2828,11 @@ ipcr_restart(void)
 		printf("pcie: mhi restart: the IPCR channels did not start again\n");
 		return false;
 	}
-	thread_set_thread_name(thread, "wifi-ipcr");
 	for (uint8_t i = 0; i < IPCR_ELEMENTS - 1; i++) {
 		dl_queue(i);
 	}
 	doorbell(MHI_CHDB(IPCR_DL), dl.wp);
 	printf("pcie: mhi restart: the IPCR channels are up again (command ring %#llx)\n", cmd.wp);
-	thread_deallocate(thread);
 	return true;
 }
 
