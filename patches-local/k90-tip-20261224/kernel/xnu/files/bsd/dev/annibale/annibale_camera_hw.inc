@@ -209,6 +209,7 @@ static uint32_t cached_cpas_ver = 0;
 static uint32_t cached_cpas_cap = 0;
 static uint32_t cached_csid_ver = 0;
 static uint32_t cached_ife_ver = 0;
+static uint32_t boot_cam_bcm = 0u;
 static uint32_t boot_cam_rt_mhz = 200u;
 static uint32_t boot_cam_probe = 0u;
 static uint32_t boot_cam_keep_stream = 1u;
