@@ -71,8 +71,9 @@ jobs:
           mkdir -p inputs
           gh release download inputs-v1 --repo "$GITHUB_REPOSITORY" \
             --pattern miro-firmware-inputs.tar.gz -O inputs/miro-firmware-inputs.tar.gz
+          # Built by .github/workflows/air.yml from the K90 tip userland a8aad6d (Mesa 26.2.5).
           gh release download inputs-v1 --repo "$GITHUB_REPOSITORY" \
-            --pattern libannibaleair.dylib -O inputs/libannibaleair.dylib
+            --pattern libannibaleair-k90tip-20261224.dylib -O inputs/libannibaleair.dylib
           gh release download inputs-v1 --repo "$GITHUB_REPOSITORY" \
             --pattern bluetool -O inputs/bluetool
           tar xzf inputs/miro-firmware-inputs.tar.gz -C inputs
