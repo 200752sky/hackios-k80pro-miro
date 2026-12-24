@@ -81,6 +81,8 @@ jobs:
       - name: Build kernel (miro overlay)
         run: |
           set -o pipefail
+          # build-macos.sh links ath12k when NO_WIFI is empty; NO_WIFI=0 means "include Wi-Fi".
+          if [ "${NO_WIFI:-1}" = "0" ]; then unset NO_WIFI; fi
           mkdir -p hackios-xnu-kernel/xnu-src/xnu-12377.121.6/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT
           python3 tools/miro.py ci/config.json kernel > kernel-build.log 2>&1 \
             || { tail -100 kernel-build.log; exit 1; }
