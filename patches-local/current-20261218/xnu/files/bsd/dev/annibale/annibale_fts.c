@@ -69,6 +69,11 @@ static uint32_t flip;
  */
 static uint32_t fts_filter = 1, fts_confirm = 2, fts_release_confirm = 2;
 static uint32_t fts_min_nodes = 2, fts_min_weight = 500, fts_jump_px = 220, fts_debug = 0;
+/* fts_smooth: the 18x40 capacitance centroid is noisy enough that a finger held still makes
+ * the reported position wander left and right; smooth each move with an exponential average
+ * (Q8 fixed point, divisor fts_smooth; 0 or 1 disables) while jumping straight to any move
+ * over 200 px so fast swipes keep up. */
+static uint32_t fts_smooth = 6;
 static uint32_t fts_idle_frames;
 static uint32_t fts_rejected;
 
@@ -85,6 +90,7 @@ struct fts_contact_state {
 	bool candidate;
 	uint32_t cand_frames, cand_x, cand_y, cand_hx, cand_hy;
 	uint32_t x, y, hx, hy;          /* last reported position, pixels and 0..65535 */
+	uint32_t sx, sy;                /* smoothed position in Q8 pixels */
 	uint32_t missed;
 };
 static struct fts_contact_state fts_contacts[FTS_MAX_CONTACTS];
@@ -289,6 +295,7 @@ fts_start_down(uint32_t id, const struct fts_peak *p)
 	c->candidate = false;
 	c->missed = 0;
 	c->x = p->x; c->y = p->y; c->hx = p->hx; c->hy = p->hy;
+	c->sx = p->x << 8; c->sy = p->y << 8;
 	annibale_touch_post(ANNIBALE_TOUCH_DOWN, id, p->hx, p->hy);
 	seen.touches++;
 	seen.last_x = p->x; seen.last_y = p->y;
@@ -406,13 +413,29 @@ fts_poll(void)
 		if (bestp < 0) continue;
 		pused[bestp] = sused[s] = true;
 		c->missed = 0;
-		if (peaks[bestp].hx != c->hx || peaks[bestp].hy != c->hy) {
-			annibale_touch_post(ANNIBALE_TOUCH_MOVE, s, peaks[bestp].hx, peaks[bestp].hy);
-			seen.touches++;
-			seen.last_x = peaks[bestp].x; seen.last_y = peaks[bestp].y;
+		{
+			uint32_t rawx = peaks[bestp].x, rawy = peaks[bestp].y;
+			int32_t tx = (int32_t)(rawx << 8), ty = (int32_t)(rawy << 8);
+			int32_t dx8 = tx - (int32_t)c->sx, dy8 = ty - (int32_t)c->sy;
+			const int32_t far8 = 200 << 8;
+			if (fts_smooth <= 1 || dx8 > far8 || dx8 < -far8 || dy8 > far8 || dy8 < -far8) {
+				c->sx = (uint32_t)tx; c->sy = (uint32_t)ty;
+			} else {
+				c->sx = (uint32_t)((int32_t)c->sx + dx8 / (int32_t)fts_smooth);
+				c->sy = (uint32_t)((int32_t)c->sy + dy8 / (int32_t)fts_smooth);
+			}
+			uint32_t ox = (c->sx + 128u) >> 8, oy = (c->sy + 128u) >> 8;
+			if (ox > 1439u) ox = 1439u;
+			if (oy > 3199u) oy = 3199u;
+			uint32_t ohx = ox * 65535u / 1439u, ohy = oy * 65535u / 3199u;
+			if (ohx != c->hx || ohy != c->hy) {
+				annibale_touch_post(ANNIBALE_TOUCH_MOVE, s, ohx, ohy);
+				seen.touches++;
+				seen.last_x = ox; seen.last_y = oy;
+			}
+			c->x = rawx; c->y = rawy;
+			c->hx = ohx; c->hy = ohy;
 		}
-		c->x = peaks[bestp].x; c->y = peaks[bestp].y;
-		c->hx = peaks[bestp].hx; c->hy = peaks[bestp].hy;
 	}
 
 	/* 2. Components that are not an existing down finger: continue a candidate or start one. */
@@ -710,7 +733,9 @@ fts_thread(__unused void *parameter, __unused wait_result_t result)
 	PE_parse_boot_argn("fts_min_nodes", &fts_min_nodes, sizeof(fts_min_nodes));
 	PE_parse_boot_argn("fts_min_weight", &fts_min_weight, sizeof(fts_min_weight));
 	PE_parse_boot_argn("fts_jump_px", &fts_jump_px, sizeof(fts_jump_px));
+	PE_parse_boot_argn("fts_smooth", &fts_smooth, sizeof(fts_smooth));
 	PE_parse_boot_argn("fts_debug", &fts_debug, sizeof(fts_debug));
+	if (fts_smooth > 32) fts_smooth = 6;
 	if (fts_confirm < 1 || fts_confirm > 8) fts_confirm = 2;
 	if (fts_release_confirm < 1 || fts_release_confirm > 8) fts_release_confirm = 2;
 	if (fts_min_nodes < 1 || fts_min_nodes > 32) fts_min_nodes = 2;
@@ -731,9 +756,9 @@ fts_thread(__unused void *parameter, __unused wait_result_t result)
 		return;
 	}
 	int_latch_on();
-	printf("fts: %s touch screen ready; polling active=%u us idle=%u us (hold=%u ms); filter=%u confirm=%u/%u nodes=%u weight=%u jump=%u\n",
+	printf("fts: %s touch screen ready; polling active=%u us idle=%u us (hold=%u ms); filter=%u confirm=%u/%u nodes=%u weight=%u jump=%u smooth=%u\n",
 	    chip_name(), sched.active_us, sched.idle_us, sched.hold_us / 1000u, fts_filter, fts_confirm,
-	    fts_release_confirm, fts_min_nodes, fts_min_weight, fts_jump_px);
+	    fts_release_confirm, fts_min_nodes, fts_min_weight, fts_jump_px, fts_smooth);
 	last_poll_us = last_status_us = micros_now();
 	for (;;) {
 		uint64_t looked = micros_now(), read_at = looked;
