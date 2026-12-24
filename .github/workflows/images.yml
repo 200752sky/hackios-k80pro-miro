@@ -170,6 +170,19 @@ jobs:
             /private/var/preferences/com.apple.libEDR.plist /var/preferences/com.apple.libEDR.plist
           shasum -a 256 scripts/libEDR.plist
 
+      - name: Install TrollStore and enable application diagnostics
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download inputs-v1 --repo "$GITHUB_REPOSITORY" \
+            --pattern trollstore-root.tar.gz -O inputs/trollstore-root.tar.gz
+          tar xzf inputs/trollstore-root.tar.gz -C hackios-xnu-userland/userland/root
+          ls -l hackios-xnu-userland/userland/root/bin/trollstorehelper \
+            hackios-xnu-userland/userland/root/Applications/TrollStore.app/TrollStore
+          echo '/annibale/lib/libannibale-app.dylib Calculator MobileNotes Reminders MobileCal Preferences MobileSMS systemstatusd Weather weatherd Maps geod MobileSafari com.apple.WebKit.Networking com.apple.WebKit.WebContent nsurlsessiond chronod' \
+            >> hackios-xnu-userland/userland/root/etc/inject.conf
+          cat hackios-xnu-userland/userland/root/etc/inject.conf
+
       - name: Pack root.apfs (24 MiB annibale root)
         run: |
           set -o pipefail
