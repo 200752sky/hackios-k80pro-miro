@@ -22,6 +22,7 @@
 #include <kern/thread.h>
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
+#include <sys/sysctl.h>
 #include <sys/systm.h>
 #include <sys/proc.h>
 
@@ -37,6 +38,7 @@ extern struct vc_info vinfo;            /* the boot framebuffer, as the text con
 #include "MiniFramebufferScale.h"
 #include "MiniFramebufferSwap.h"
 #include "MiniFramebufferIsland.h"
+#include "MiniFramebufferOverlay.h"
 
 static inline uint64_t
 micros(uint64_t absolute)
@@ -101,6 +103,7 @@ enum { kFBFrameInfoPresented, kFBFrameInfoRequested, kFBFrameInfoFence, kFBFrame
 
 static uint64_t gFBLogged[2];           /* selectors already reported */
 static uint8_t  gFBCalls[128];          /* how many calls of each selector were traced */
+static uint64_t gFBVSyncTicks, gFBVSyncNotifications;
 
 /* MobileGestalt needs a matching width, height and pixel density to select a screen class.
  * Defaults retain the D22 display. fbwidth/fbheight/fbpitch select another profile;
@@ -123,11 +126,6 @@ static TUNABLE(uint32_t, gFBPitch, "fbpitch", 0);
 static TUNABLE(uint32_t, gFBScale, "fbscale", 0);
 /* Boot-arg fbtrace=N: log the first N calls of every selector (default 3). */
 static TUNABLE(uint32_t, gFBTrace, "fbtrace", 3);
-/* Boot-arg fb_island=1: draw the resting island mask (the baseline geometry in
- * MiniFramebufferIsland.h). The default 0 turns the mask off completely: no black capsule is
- * written to the frames, and the display shows the panel's own camera hole; the iOS-side island
- * status-bar layout is unaffected by this switch. */
-static TUNABLE(uint32_t, gFBIsland, "fb_island", 0);
 
 /*
  * A recording of the screen, for a machine one cannot look at while it runs (the phone is
@@ -176,8 +174,6 @@ static TUNABLE(uint32_t, gOnTheBeat, "fb_beat", 1);
  */
 static TUNABLE(uint32_t, gThreads, "fb_threads", 3);
 static TUNABLE(uint32_t, gRows, "fb_rows", 1);           /* draw only the rows that changed: see dirtyBand() */
-static TUNABLE(uint32_t, gPhaseStats, "fb_phase_stats", 1);  /* per-phase timings in the 5 s log line */
-static TUNABLE(uint32_t, gDirtyLayers, "fb_dirty_layers", 0);  /* multi-layer bottom drawn by dirty rows (opt-in) */
 #define SWAP_QUEUE              2                       /* frames that may wait for the panel at most (fb_queue) */
 #define SWAPS_IN_FLIGHT         8                       /* swaps handed over and not on the panel yet: two as a rule */
 /* SwapWait's flags: swapWait() */
@@ -274,6 +270,8 @@ struct RowTiming {
 	const char *mode;
 	uint64_t dirty, draw;
 	uint32_t band;
+	uint64_t presenter, helper, top;        /* (helper mode) each thread's share, the presenter's rows to the island's bottom */
+	uint32_t presenterCpu, helperCpu, topRows, clockMhz;
 };
 
 class IOMobileFramebuffer : public IOService
@@ -331,7 +329,6 @@ public:
 	/* how the display is doing: frames and time spent drawing them here since fStatSince */
 	uint32_t        fStatFrames;
 	uint64_t        fStatSince, fStatDrawing;
-	uint64_t        fStatHash, fStatFlipWait, fStatLayers;  /* fb_phase_stats: time in dirtyBand, flip wait, showLayers */
 	/* ... and how evenly: hardware refresh intervals when available, copy-begin intervals otherwise */
 	uint64_t        fLastFrame;
 	uint32_t        fLastFrameRefresh;
@@ -355,9 +352,6 @@ public:
 	uint32_t        fWholeFrames, fUnhashed, fStatUnhashed, fLastChangedRows;
 	uint32_t        fSourceTl;
 	bool            fSingleLayer;           /* this frame is one surface, in the bottom layer */
-	bool            fDirtyBottom;           /* fb_dirty_layers=1: drawLayer() is the bottom of a multi-layer frame */
-	bool            fDirtyLayersCandidate;  /* this swap may use the multi-layer dirty path */
-	int32_t         fUpperX0, fUpperY0, fUpperX1, fUpperY1;  /* panel rows the upper layers cover */
 	uint32_t        fStatUnchanged;         /* frames with no row changed, not drawn */
 	uint64_t        fStatBandRows;          /* panel rows drawn */
 	uint64_t        fStatChangedRows;       /* source rows that actually changed (not the first..last span) */
@@ -412,6 +406,15 @@ public:
 	void islandMask(struct fb_island_mask * m, uint32_t gw, uint32_t gh);
 	bool islandCovers(int32_t x0, int32_t y0, int32_t x1, int32_t y1);
 	void islandPanel(void);
+	void overlayStart(void);
+	void overlayPrepareMirror(void);
+	struct fb_pixel_mirror * overlayMirror(void);
+	void overlayMarkMirrorValid(int32_t x0, int32_t y0, int32_t x1, int32_t y1);
+	void overlayNoteFrame(uint32_t microseconds, uint64_t frame_at);
+	void overlaySample(uint64_t now);
+	void overlayAfterLayers(void);
+	void overlaySetEnabled(bool enabled);
+	void overlaySetInterfaceOrientation(uint32_t orientation);
 
 	virtual bool start(IOService * provider) APPLE_KEXT_OVERRIDE;
 	/* CoreBrightness's IOMFBBrightnessLevel goes to the backlight; anything else is refused, as without this */
@@ -427,6 +430,7 @@ public:
 	bool showDirect(const uint8_t * swap, MiniIOSurface ** surfaces), waitDrawn(MiniIOSurface * surface);
 	void noteLatch(uint64_t frame_when);
 	void flipWatchdog(void);
+	static void screenOff(thread_call_param_t self, thread_call_param_t unused);
 	void finishSwapLocked();
 	void presenter(void);
 	static void presenterMain(void * self, wait_result_t result);
@@ -451,15 +455,10 @@ public:
 	uint64_t        fHelperGeneration;
 	unsigned        fHelpersBusy, fHelpersStarted;
 	uint32_t *      fHelperBlend[7];
-	/*
-	 * A panel row per drawer (0 the presenter) for the island's rows: drawRows() makes the row
-	 * here, masks it, and copies it out once. The panel's buffers are write-combined, so masking
-	 * in place read 362x106 pixels back at about a microsecond each: 20 to 30 ms a frame whenever
-	 * those rows changed (upstream g37f).
-	 */
-	uint32_t *      fIslandRow[8];
+	uint32_t *      fIslandRow[8];          /* a panel row per drawer (0 the presenter) for the island's rows: drawRows() */
 	bool ensureRecBuffer(uint32_t wantMB);
 	void resetRecHeader(uint64_t durationNs, uint64_t startDelayNs, bool scanout);
+	uint64_t recBytes(void) const;
 	void flushRecCache(void);
 	void recordFrame(const uint8_t * swap, MiniIOSurface * s, bool clearedBlack, bool drewPanel, uint64_t now);
 	void recordScanout(uint8_t * to, uint32_t width, uint32_t height);
@@ -547,12 +546,11 @@ IOMobileFramebuffer::start(IOService * provider)
 	}
 	fLock = IOLockAlloc();
 	fSwapLock = IOLockAlloc();
+	if (gFBIdleProbe == 3) {
+		fScreenOffCall = thread_call_allocate(screenOff, this);
+	}
 	fSourceTl = 0;
 	PE_parse_boot_argn("fb_src_tl", &fSourceTl, sizeof(fSourceTl));
-	fDirtyBottom = false;
-	fDirtyLayersCandidate = false;
-	fUpperX0 = fUpperY0 = fUpperX1 = fUpperY1 = 0;
-	fStatHash = fStatFlipWait = fStatLayers = 0;
 	if (panel_thread_start(&IOMobileFramebuffer::presenterMain, this, &thread) != KERN_SUCCESS) {
 		IOLog("MiniIOMobileFramebuffer: no thread to put frames on the panel with\n");
 		return false;
@@ -597,12 +595,9 @@ IOMobileFramebuffer::start(IOService * provider)
 	fColumnWeight = IONewZero(uint16_t, fPanelWidth);
 	fbd_display_size(fWidth, fHeight);
 	islandMask(&fIsland, fPanelWidth, fPanelHeight);
-	if (gFBIsland) {
-		IOLog("MiniIOMobileFramebuffer: resting island black on the panel at %d,%d, %dx%d\n", fIsland.x0, fIsland.y0,
-		    fIsland.w, fIsland.h);
-	} else {
-		IOLog("MiniIOMobileFramebuffer: resting island mask disabled (fb_island=0)\n");
-	}
+	overlayStart();
+	IOLog("MiniIOMobileFramebuffer: resting island black on the panel at %d,%d, %dx%d\n", fIsland.x0, fIsland.y0, fIsland.w,
+	    fIsland.h);
 	fDiff = gDiff != 0;
 	fDiffLeft = fDiffTop = ~0u;
 	fStatRowsFrom = fStatRowsTo = -1;
@@ -650,6 +645,7 @@ IOMobileFramebuffer::defaultSurface(void)
 	return fDefaultSurface;
 }
 
+#include "MiniFramebufferOverlay.inc"
 #include "MiniFramebufferRows.inc"
 #include "MiniFramebufferYuv.inc"
 
@@ -767,12 +763,15 @@ IOMobileFramebuffer::noteLatch(uint64_t frame_when)
 		if (fLastFrame != 0) {
 			uint32_t refreshes = has_latch ? latch_frame - fLastFrameRefresh : 0;
 			bool counted = fLastFrameRefresh != 0 && refreshes > 0 && refreshes <= 240;
+			uint64_t interval_ns;
 
 			if (counted) {
 				nanos = (uint64_t) refreshes * NSEC_PER_SEC / refreshHz();
 			} else {
 				absolutetime_to_nanoseconds(frame_at - fLastFrame, &nanos);
 			}
+			interval_ns = nanos;
+			overlayNoteFrame((uint32_t) (interval_ns / NSEC_PER_USEC), frame_at);
 			nanos /= NSEC_PER_MSEC;
 			if (nanos >= FRAME_PAUSE) {
 				fFramePauses++;
@@ -791,6 +790,10 @@ IOMobileFramebuffer::noteLatch(uint64_t frame_when)
 	if (gTouchLat && has_latch) {
 		annibale_tl("tl: l %u at %llu frame %u source ctl_flush\n", latch_swap,
 		    (unsigned long long)micros(latched), latch_frame);
+	}
+	if (has_latch && fTraceNextPowerLatch) {
+		fTraceNextPowerLatch = false;
+		annibale_tl("fb power: latch swap=%u frame=%u at=%llu us\n", latch_swap, latch_frame, micros(latched));
 	}
 }
 
@@ -867,11 +870,11 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	copy_began = began;
 	IOLockLock(fLock);
 	uint8_t * target;
-	uint64_t flip_began = mach_absolute_time();
 	while ((target = flip_target(fBase)) == NULL) {
+		bool refresh_failed = __atomic_load_n(&flip.probe_auto, __ATOMIC_ACQUIRE) != 0;
 		IOLockUnlock(fLock);
 		IOLockLock(fSwapLock);
-		if (fSwapsWaiting > 1) {
+		if (refresh_failed || fSwapsWaiting > 1) {
 			fStatLost++;
 			finishSwapLocked();
 			IOLockUnlock(fSwapLock);
@@ -881,9 +884,6 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		}
 		IOLockUnlock(fSwapLock);
 		IOLockLock(fLock);
-	}
-	if (gPhaseStats) {
-		fStatFlipWait += mach_absolute_time() - flip_began;
 	}
 	fBase = target;
 	report = fSwapsShown < 8;
@@ -1046,9 +1046,13 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	}
 	IOLockUnlock(fLock);
 	if (row_timing.mode != NULL) {
-		annibale_tl("tl: src %u begin %llu end %llu layers %u dirty %llu draw %llu mode %s band %u\n",
+		annibale_tl("tl: src %u begin %llu end %llu layers %u dirty %llu draw %llu mode %s band %u surf %u fmt %#x "
+		    "p %llu@%u h %llu@%u top %llu/%u clk %u\n",
 		    swap_id, micros(source_begin), micros(source_end), layers, micros(row_timing.dirty), micros(row_timing.draw),
-		    row_timing.mode, row_timing.band);
+		    row_timing.mode, row_timing.band, swapWord(swap, SWAP_SURFACE(0)),
+		    surfaces[0] != NULL ? surfaces[0]->info.pixelFormat : 0u, micros(row_timing.presenter),
+		    row_timing.presenterCpu, micros(row_timing.helper), row_timing.helperCpu, micros(row_timing.top),
+		    row_timing.topRows, row_timing.clockMhz);
 	} else if (source_tl) {
 		annibale_tl("tl: src %u begin %llu end %llu layers %u\n", swap_id, micros(source_begin), micros(source_end), layers);
 	}
@@ -1173,3 +1177,5 @@ public:
 
 #include "MiniFramebufferFrameInfo.inc"
 #include "MiniFramebufferUserClient.inc"
+
+#include "MiniFramebufferSysctls.inc"
