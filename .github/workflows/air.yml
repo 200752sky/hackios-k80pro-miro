@@ -50,7 +50,7 @@ jobs:
           git clone -q --depth 1 https://github.com/iola1999/hackios-redmi-k90-annibale.git k90top
           mkdir -p tools
           cp -R k90top/tools/k90auto tools/k90auto
-          mkdir -p hackios-xnu-kernel/xnu-deps/build/mesa
+          mkdir -p hackios-xnu-kernel/xnu-deps/host/bin hackios-xnu-kernel/xnu-deps/build/mesa
           ls hackios-xnu-userland/tools/mesa | head
 
       - name: Prepare patched Mesa 26.2.5
