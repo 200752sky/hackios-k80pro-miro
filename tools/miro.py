@@ -118,10 +118,17 @@ def make_boot(c, xnup, dst):
     require(len(raw) < SIZE, "boot exceeds partition")
     dst.write_bytes(raw)
     avb = [sys.executable, str(c["avbtool"])]
+    # LK's LoadImageAndAuthVB2 rejects a boot image whose AVB footer lacks the build
+    # properties (observed in the blackbox log as "Footer osP_version prop not found" /
+    # "Boot image header OS version == 0"), marks the slot unbootable and falls back to _a.
+    # Keep the stock miro OS 3.0.304.0 identity here so a persistent _b boot is accepted.
     subprocess.run(avb + ["add_hash_footer", "--image", str(dst), "--partition_size", str(SIZE),
                            "--partition_name", "boot", "--hash_algorithm", "sha256", "--salt", SALT,
                            "--algorithm", "NONE", "--rollback_index", "1790812800",
-                           "--rollback_index_location", "0"], check=True)
+                           "--rollback_index_location", "0",
+                           "--prop", "com.android.build.boot.os_version:15",
+                           "--prop", "com.android.build.boot.fingerprint:Redmi/miro/miro:15/AQ3A.250226.002/OS3.0.304.0.WOMCNXM:user/release-keys",
+                           "--prop", "com.android.build.boot.security_patch:2026-08-01"], check=True)
     data = read(dst)
     require(len(data) == SIZE and data[-64:-60] == b"AVBf" and payload(data)[0] == xnup,
             "bad boot size, footer or embedded payload")
