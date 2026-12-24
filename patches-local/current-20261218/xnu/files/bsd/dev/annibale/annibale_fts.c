@@ -70,10 +70,13 @@ static uint32_t flip;
 static uint32_t fts_filter = 1, fts_confirm = 2, fts_release_confirm = 2;
 static uint32_t fts_min_nodes = 2, fts_min_weight = 500, fts_jump_px = 220, fts_debug = 0;
 /* fts_smooth: the 18x40 capacitance centroid is noisy enough that a finger held still makes
- * the reported position wander left and right; smooth each move with an exponential average
- * (Q8 fixed point, divisor fts_smooth; 0 or 1 disables) while jumping straight to any move
- * over 200 px so fast swipes keep up. */
-static uint32_t fts_smooth = 6;
+ * the reported position wander left and right.  A frame of the map costs ~15 ms over the
+ * bit-banged SPI, so the poll runs at ~66 Hz: a plain average either leaves jitter or lags
+ * and teleports on a fast swipe.  Like the stock miro userspace algorithm, keep a smoothed
+ * position and a smoothed velocity (Q8, pixels per frame): at rest the position is damped by
+ * 1/fts_smooth; as speed approaches fts_fast_px (pixels per frame) the damping fades to 1 so
+ * a fast swipe follows the finger without building lag or jumping. */
+static uint32_t fts_smooth = 8, fts_fast_px = 8;
 static uint32_t fts_idle_frames;
 static uint32_t fts_rejected;
 
@@ -91,6 +94,7 @@ struct fts_contact_state {
 	uint32_t cand_frames, cand_x, cand_y, cand_hx, cand_hy;
 	uint32_t x, y, hx, hy;          /* last reported position, pixels and 0..65535 */
 	uint32_t sx, sy;                /* smoothed position in Q8 pixels */
+	int32_t vx, vy;                 /* smoothed velocity in Q8 pixels per frame */
 	uint32_t missed;
 };
 static struct fts_contact_state fts_contacts[FTS_MAX_CONTACTS];
@@ -296,6 +300,7 @@ fts_start_down(uint32_t id, const struct fts_peak *p)
 	c->missed = 0;
 	c->x = p->x; c->y = p->y; c->hx = p->hx; c->hy = p->hy;
 	c->sx = p->x << 8; c->sy = p->y << 8;
+	c->vx = c->vy = 0;
 	annibale_touch_post(ANNIBALE_TOUCH_DOWN, id, p->hx, p->hy);
 	seen.touches++;
 	seen.last_x = p->x; seen.last_y = p->y;
@@ -416,13 +421,26 @@ fts_poll(void)
 		{
 			uint32_t rawx = peaks[bestp].x, rawy = peaks[bestp].y;
 			int32_t tx = (int32_t)(rawx << 8), ty = (int32_t)(rawy << 8);
+			/* Smoothed raw velocity (Q8 pixels per frame); noise alternates sign and
+			 * averages towards zero, a finger moving fast keeps its sign. */
+			int32_t dvx = (int32_t)(rawx - c->x) << 8, dvy = (int32_t)(rawy - c->y) << 8;
+			c->vx += (dvx - c->vx) / 4;
+			c->vy += (dvy - c->vy) / 4;
+			int32_t spx = c->vx < 0 ? -c->vx : c->vx, spy = c->vy < 0 ? -c->vy : c->vy;
+			int32_t speed = (spx > spy ? spx : spy) >> 8;
+			uint32_t k = 1;
+			if (fts_smooth > 1) {
+				int32_t fast = (int32_t)fts_fast_px;
+				if (speed < fast) {
+					k = 1u + ((fts_smooth - 1u) * (uint32_t)(fast - speed)) / (uint32_t)fast;
+				}
+			}
 			int32_t dx8 = tx - (int32_t)c->sx, dy8 = ty - (int32_t)c->sy;
-			const int32_t far8 = 200 << 8;
-			if (fts_smooth <= 1 || dx8 > far8 || dx8 < -far8 || dy8 > far8 || dy8 < -far8) {
+			if (k <= 1u) {
 				c->sx = (uint32_t)tx; c->sy = (uint32_t)ty;
 			} else {
-				c->sx = (uint32_t)((int32_t)c->sx + dx8 / (int32_t)fts_smooth);
-				c->sy = (uint32_t)((int32_t)c->sy + dy8 / (int32_t)fts_smooth);
+				c->sx = (uint32_t)((int32_t)c->sx + dx8 / (int32_t)k);
+				c->sy = (uint32_t)((int32_t)c->sy + dy8 / (int32_t)k);
 			}
 			uint32_t ox = (c->sx + 128u) >> 8, oy = (c->sy + 128u) >> 8;
 			if (ox > 1439u) ox = 1439u;
@@ -734,8 +752,10 @@ fts_thread(__unused void *parameter, __unused wait_result_t result)
 	PE_parse_boot_argn("fts_min_weight", &fts_min_weight, sizeof(fts_min_weight));
 	PE_parse_boot_argn("fts_jump_px", &fts_jump_px, sizeof(fts_jump_px));
 	PE_parse_boot_argn("fts_smooth", &fts_smooth, sizeof(fts_smooth));
+	PE_parse_boot_argn("fts_fast_px", &fts_fast_px, sizeof(fts_fast_px));
 	PE_parse_boot_argn("fts_debug", &fts_debug, sizeof(fts_debug));
-	if (fts_smooth > 32) fts_smooth = 6;
+	if (fts_smooth > 32) fts_smooth = 8;
+	if (fts_fast_px < 2 || fts_fast_px > 64) fts_fast_px = 8;
 	if (fts_confirm < 1 || fts_confirm > 8) fts_confirm = 2;
 	if (fts_release_confirm < 1 || fts_release_confirm > 8) fts_release_confirm = 2;
 	if (fts_min_nodes < 1 || fts_min_nodes > 32) fts_min_nodes = 2;
@@ -756,9 +776,9 @@ fts_thread(__unused void *parameter, __unused wait_result_t result)
 		return;
 	}
 	int_latch_on();
-	printf("fts: %s touch screen ready; polling active=%u us idle=%u us (hold=%u ms); filter=%u confirm=%u/%u nodes=%u weight=%u jump=%u smooth=%u\n",
+	printf("fts: %s touch screen ready; polling active=%u us idle=%u us (hold=%u ms); filter=%u confirm=%u/%u nodes=%u weight=%u jump=%u smooth=%u fast=%u\n",
 	    chip_name(), sched.active_us, sched.idle_us, sched.hold_us / 1000u, fts_filter, fts_confirm,
-	    fts_release_confirm, fts_min_nodes, fts_min_weight, fts_jump_px, fts_smooth);
+	    fts_release_confirm, fts_min_nodes, fts_min_weight, fts_jump_px, fts_smooth, fts_fast_px);
 	last_poll_us = last_status_us = micros_now();
 	for (;;) {
 		uint64_t looked = micros_now(), read_at = looked;

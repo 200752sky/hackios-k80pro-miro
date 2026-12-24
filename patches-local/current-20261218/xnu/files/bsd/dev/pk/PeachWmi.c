@@ -517,19 +517,22 @@ void peach_wmi_receive(PeachWmi *w, const void *packet, size_t n)
     }
     case 3: {
         if (tag != TAG_AVAILABLE || len < 20) { bad(w); return; }
-        uint32_t offset = u32(p + 4);
-        if ((offset & 31) || offset > 896) { bad(w); return; }
+        /* WMI_TAG_SERVICE_AVAILABLE_EVENT (wmi_service_available_event): a segment offset word
+         * plus four 32-bit words.  As in ath12k's ath12k_wmi_tlv_services_parser(), these
+         * words map to extended services 128..255 -- the segment offset word is ignored --
+         * and the following WMI_TAG_ARRAY_UINT32 words continue at service 256 (32 services
+         * per word).  Mapping them at the offset instead puts service 420 (MGMT_SRNG) at
+         * the wrong bit: the management RX ring is never allocated, WMI INIT omits
+         * SRNG_MGMT_RX, and every join times out waiting for the auth response. */
+        (void)u32(p + 4);
         for (unsigned i = 0; i < 128; i++)
-            if (u32(p + 8 + (i / 32) * 4) & (1u << (i & 31))) add_service(w, offset + i);
-        /* The following UINT32 TLV continues at segment_offset + 128.
-         * Native Peach advertises MGMT_SRNG (420) here, not in the fixed
-         * 128..255 bitmap. Ignoring this array silently loses that path. */
+            if (u32(p + 8 + (i / 32) * 4) & (1u << (i & 31))) add_service(w, 128 + i);
         size_t next = len + 4;
-        unsigned base = offset + 128;
+        unsigned base = 256;
         while (next < n) {
             unsigned header = u32(p + next), bytes = header & 0xffff;
-            if (header >> 16 != TAG_U32 || (bytes & 3) ||
-                bytes > n - next - 4 || bytes / 4 > (1024 - base) / 32) {
+            if (header >> 16 != TAG_U32 || (bytes & 3) || bytes > n - next - 4 ||
+                base > 1024 || bytes / 4 > (1024 - base) / 32) {
                 bad(w); return;
             }
             for (unsigned i = 0; i < bytes / 4; i++) {
@@ -800,7 +803,8 @@ int peach_wmi_poll_management(PeachWmi *w)
     }
     return 0;
 }
-static int scan_channel(PeachWmi *w, unsigned frequency, unsigned band)
+static int
+scan_channel_info(PeachWmi *w, unsigned frequency, unsigned band, PeachWmiScanChannel *out)
 {
     const PeachWmiRegDomain *r = &w->regulatory[w->radio.phy];
     unsigned start = band == 1 ? 0 : r->count_2g;
@@ -825,11 +829,18 @@ static int scan_channel(PeachWmi *w, unsigned frequency, unsigned band)
         flags |= rule->flags & 0xffffu; found = 1;
     }
     if (!found) return 0; /* old working CN list has all 41 channels incl. radar/disabled; do not drop them */
+    if (out) *out = (PeachWmiScanChannel){frequency, flags, power, antenna};
+    return 1;
+}
+static int scan_channel(PeachWmi *w, unsigned frequency, unsigned band)
+{
+    PeachWmiScanChannel c;
+    if (!scan_channel_info(w, frequency, band, &c)) return 0;
     if (w->channel_count == PEACH_WMI_SCAN_CHANNELS) return bad(w);
-    w->channels[w->channel_count++] = (PeachWmiScanChannel){frequency, flags, power, antenna};
+    w->channels[w->channel_count++] = c;
     return 0;
 }
-/* 0: 5GHz low channels (36-52), 1: 2.4GHz channels. Set only around a scan. */
+/* 0: 5GHz low channels (36-52), 1: 2.4GHz channels, 2: 5GHz high UNII-3 (149-165). */
 static unsigned peach_wmi_scan_subset;
 
 static int configure_scan_channels(PeachWmi *w)
@@ -839,12 +850,16 @@ static int configure_scan_channels(PeachWmi *w)
     w->channel_count = 0;
     /* pk87: one band per scan; the firmware returns no 5GHz frames when the list
      * mixes 2.4+5GHz or includes high/DFS 5GHz channels. The requested scan runs
-     * two small scans (5GHz low 36-52, then 2.4GHz) and merges the BSS entries. */
+     * small scans (5GHz low 36-52, 2.4GHz, and 5GHz high 149-165 when the rules
+     * allow it) and merges the BSS entries. */
     if (peach_wmi_scan_subset == 0) {
         static const unsigned five[] = { 5180, 5200, 5220, 5240, 5260 };
         for (unsigned i = 0; i < sizeof(five)/sizeof(five[0]); i++) WTRY(w, scan_channel(w, five[i], 2));
-    } else {
+    } else if (peach_wmi_scan_subset == 1) {
         for (unsigned i = 1; i <= 14; i++) WTRY(w, scan_channel(w, i == 14 ? 2484 : 2407 + i * 5, 1));
+    } else {
+        static const unsigned five_high[] = { 5745, 5765, 5785, 5805, 5825 };
+        for (unsigned i = 0; i < sizeof(five_high)/sizeof(five_high[0]); i++) WTRY(w, scan_channel(w, five_high[i], 2));
     }
     if (!w->channel_count) return bad(w);
     report(w, "WMI passive scan channels/country", w->channel_count,
@@ -1036,6 +1051,54 @@ int peach_wmi_passive_scan_merged(PeachWmi *w)
         if (!have) w->channels[w->channel_count++] = saved_ch[i];
     }
     report(w, "WMI passive scan merged BSS (5G + 2.4)", w->bss_count, w->bss_dropped);
+    /* third sweep: 5GHz high UNII-3 (149-165). Many CN routers live here and the
+     * old 36-52 scan never heard them. Only attempt when the active regulatory
+     * rules contain one of these channels; keep the 2-band results on failure. */
+    {
+        static const unsigned five_high[] = { 5745, 5765, 5785, 5805, 5825 };
+        unsigned high_supported = 0;
+        PeachWmiScanChannel keep_ch[PEACH_WMI_SCAN_CHANNELS];
+        unsigned keep_ch_count = w->channel_count > PEACH_WMI_SCAN_CHANNELS ? PEACH_WMI_SCAN_CHANNELS : w->channel_count;
+        memcpy(keep_ch, w->channels, keep_ch_count * sizeof(keep_ch[0]));
+        unsigned merged_dropped = w->bss_dropped;
+
+        for (unsigned i = 0; i < sizeof(five_high)/sizeof(five_high[0]); i++) {
+            PeachWmiScanChannel tmp;
+            if (scan_channel_info(w, five_high[i], 2, &tmp)) { high_supported = 1; break; }
+        }
+        if (high_supported) {
+            peach_wmi_scan_subset = 2;
+            err = peach_wmi_passive_scan(w);
+            peach_wmi_scan_subset = 0;
+            if (!err) {
+                for (unsigned i = 0; i < w->channel_count && keep_ch_count < PEACH_WMI_SCAN_CHANNELS; i++) {
+                    unsigned have = 0;
+                    for (unsigned j = 0; j < keep_ch_count; j++)
+                        if (keep_ch[j].frequency == w->channels[i].frequency) { have = 1; break; }
+                    if (!have) keep_ch[keep_ch_count++] = w->channels[i];
+                }
+                for (unsigned i = 0; i < w->bss_count && merged_count < PEACH_WMI_BSS_ENTRIES; i++) {
+                    unsigned dup = 0;
+                    for (unsigned j = 0; j < merged_count; j++)
+                        if (memcmp(saved[j].bssid, w->bss[i].bssid, 6) == 0) { dup = 1; break; }
+                    if (!dup) saved[merged_count++] = w->bss[i];
+                }
+                memcpy(w->bss, saved, merged_count * sizeof(saved[0]));
+                w->bss_count = merged_count;
+                w->bss_dropped = merged_dropped + w->bss_dropped;
+                report(w, "WMI passive scan merged BSS (+high5)", w->bss_count, w->bss_dropped);
+            } else {
+                report(w, "WMI high5 scan failed; keeping 2-band BSS err", (uint32_t)(-err), w->bss_count);
+                w->error = 0;
+                w->scan_active = w->scan_sent = 0;
+                memcpy(w->bss, saved, merged_count * sizeof(saved[0]));
+                w->bss_count = merged_count;
+                w->bss_dropped = merged_dropped;
+            }
+            w->channel_count = keep_ch_count;
+            memcpy(w->channels, keep_ch, keep_ch_count * sizeof(keep_ch[0]));
+        }
+    }
     return 0;
 }
 
