@@ -43,7 +43,6 @@ fts_sleep_ms(uint32_t ms)
 #define FTS_COLS                40
 #define FTS_XSTEP               (1440 / FTS_ROWS)
 #define FTS_YSTEP               (3200 / FTS_COLS)
-#define FTS_DELTA               400
 #define FTS_MAP_BYTES           (64 + 2 * FTS_NODES)
 #define FTS_TX_MAX              (4 + 3 + FTS_MAP_BYTES + 16)
 
@@ -69,6 +68,9 @@ static uint32_t flip;
  */
 static uint32_t fts_filter = 1, fts_confirm = 2, fts_release_confirm = 2;
 static uint32_t fts_min_nodes = 2, fts_min_weight = 500, fts_jump_px = 220, fts_debug = 0;
+/* Peak thresholds: a fast-moving finger spreads and weakens its blob; the stock miro
+ * algorithm uses mc_peak_thd=220 / noise 100.  Runtime-tunable from cmdline for testing. */
+static uint32_t fts_delta = 400, fts_floor = 200, fts_vel_div = 2;
 /* fts_smooth: the 18x40 capacitance centroid is noisy enough that a finger held still makes
  * the reported position wander left and right.  A frame of the map costs ~15 ms over the
  * bit-banged SPI, so the poll runs at ~66 Hz: a plain average either leaves jitter or lags
@@ -86,7 +88,6 @@ static struct {
 
 #define FTS_MAX_CONTACTS        10
 #define FTS_MAX_HOT_NODES       300    /* this many negative nodes is a rebaseline, not fingers */
-#define FTS_NODE_FLOOR          ((int)(FTS_DELTA / 2))
 
 struct fts_contact_state {
 	bool down;
@@ -212,7 +213,7 @@ fts_find_peaks(const int *delta, struct fts_peak *peaks, uint32_t max_peaks, uin
 	memset(hot, 0, sizeof hot);
 	memset(seen, 0, sizeof seen);
 	for (uint32_t i = 0; i < FTS_NODES; i++) {
-		hot[i] = delta[i] <= -FTS_NODE_FLOOR;
+		hot[i] = delta[i] <= -(int)fts_floor;
 	}
 	for (uint32_t i = 0; i < FTS_NODES; i++) {
 		if (!hot[i] || seen[i]) continue;
@@ -344,7 +345,7 @@ fts_poll(void)
 		}
 	}
 	seen.peak = best;
-	if (best >= FTS_DELTA && delta[best_idx] > 0) {
+	if (best >= fts_delta && delta[best_idx] > 0) {
 		/* a rise cannot be a finger on this panel: the baseline is stale, relearn it at once */
 		for (uint32_t i = 0; i < FTS_NODES; i++) {
 			fts_base[i] = (uint32_t)(((int)fts_base[i] + (int)fts_base[i] + delta[i]) / 2);
@@ -353,7 +354,7 @@ fts_poll(void)
 		fts_idle_frames = 0;
 		return;
 	}
-	if (best < FTS_DELTA) {
+	if (best < fts_delta) {
 		/* idle: drift a sixty-fourth of the way towards the live frame */
 		for (uint32_t i = 0; i < FTS_NODES; i++) {
 			int sample = (int)fts_base[i] + delta[i];
@@ -424,8 +425,9 @@ fts_poll(void)
 			/* Smoothed raw velocity (Q8 pixels per frame); noise alternates sign and
 			 * averages towards zero, a finger moving fast keeps its sign. */
 			int32_t dvx = (int32_t)(rawx - c->x) << 8, dvy = (int32_t)(rawy - c->y) << 8;
-			c->vx += (dvx - c->vx) / 4;
-			c->vy += (dvy - c->vy) / 4;
+			uint32_t vdiv = fts_vel_div ? fts_vel_div : 1;
+			c->vx += (dvx - c->vx) / (int32_t)vdiv;
+			c->vy += (dvy - c->vy) / (int32_t)vdiv;
 			int32_t spx = c->vx < 0 ? -c->vx : c->vx, spy = c->vy < 0 ? -c->vy : c->vy;
 			int32_t speed = (spx > spy ? spx : spy) >> 8;
 			uint32_t k = 1;
@@ -753,9 +755,15 @@ fts_thread(__unused void *parameter, __unused wait_result_t result)
 	PE_parse_boot_argn("fts_jump_px", &fts_jump_px, sizeof(fts_jump_px));
 	PE_parse_boot_argn("fts_smooth", &fts_smooth, sizeof(fts_smooth));
 	PE_parse_boot_argn("fts_fast_px", &fts_fast_px, sizeof(fts_fast_px));
+	PE_parse_boot_argn("fts_delta", &fts_delta, sizeof(fts_delta));
+	PE_parse_boot_argn("fts_floor", &fts_floor, sizeof(fts_floor));
+	PE_parse_boot_argn("fts_vel_div", &fts_vel_div, sizeof(fts_vel_div));
 	PE_parse_boot_argn("fts_debug", &fts_debug, sizeof(fts_debug));
 	if (fts_smooth > 32) fts_smooth = 8;
 	if (fts_fast_px < 2 || fts_fast_px > 64) fts_fast_px = 8;
+	if (fts_delta < 150 || fts_delta > 2000) fts_delta = 400;
+	if (fts_floor < 50 || fts_floor > fts_delta) fts_floor = fts_delta / 2;
+	if (fts_vel_div < 1 || fts_vel_div > 8) fts_vel_div = 2;
 	if (fts_confirm < 1 || fts_confirm > 8) fts_confirm = 2;
 	if (fts_release_confirm < 1 || fts_release_confirm > 8) fts_release_confirm = 2;
 	if (fts_min_nodes < 1 || fts_min_nodes > 32) fts_min_nodes = 2;
@@ -776,9 +784,10 @@ fts_thread(__unused void *parameter, __unused wait_result_t result)
 		return;
 	}
 	int_latch_on();
-	printf("fts: %s touch screen ready; polling active=%u us idle=%u us (hold=%u ms); filter=%u confirm=%u/%u nodes=%u weight=%u jump=%u smooth=%u fast=%u\n",
+	printf("fts: %s touch screen ready; polling active=%u us idle=%u us (hold=%u ms); filter=%u confirm=%u/%u nodes=%u weight=%u jump=%u smooth=%u fast=%u delta=%u floor=%u vdiv=%u\n",
 	    chip_name(), sched.active_us, sched.idle_us, sched.hold_us / 1000u, fts_filter, fts_confirm,
-	    fts_release_confirm, fts_min_nodes, fts_min_weight, fts_jump_px, fts_smooth, fts_fast_px);
+	    fts_release_confirm, fts_min_nodes, fts_min_weight, fts_jump_px, fts_smooth, fts_fast_px,
+	    fts_delta, fts_floor, fts_vel_div);
 	last_poll_us = last_status_us = micros_now();
 	for (;;) {
 		uint64_t looked = micros_now(), read_at = looked;
