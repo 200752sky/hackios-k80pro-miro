@@ -10,8 +10,9 @@ import sys
 HERE = Path(__file__).resolve().parents[1]
 PATCH = HERE / "patches-local"
 LATEST = PATCH / "current-20261222"
-KERNEL = "832b78b47270351ab0558f05805494ac95943009"
-USER = "481e41f936fc235c37cff278f682492b9750e0e7"
+K90_TIP = PATCH / "k90-tip-20261224"
+KERNEL = "12a0a6fc951651507588c63229422c22aec25d07"
+USER = "a8aad6da9c08d0066ecdf65d6de26584b6804463"
 
 
 def run(folder, *cmd):
@@ -33,18 +34,12 @@ def copy_text(src, dst):
 
 
 def overlay(kernel):
-    for day in (16, 18):
-        for part in ("xnu", "xnu26"):
-            src = PATCH / f"current-202612{day}" / part
-            shutil.copytree(src, kernel / part, dirs_exist_ok=True, copy_function=copy_text)
-    run(kernel, "git", "apply", "--whitespace=nowarn", LATEST / "miro-overlay.patch")
-    shutil.copytree(LATEST / "kernel", kernel, dirs_exist_ok=True)
+    # K90 tip + the K80-on-tip overlay: xnu/xnu26/tools carry the K80 board
+    # adaptations merged onto the latest K90 kernel sources; xnu-src/ carries the
+    # merged bsd/conf/files (K90 tip + miro's FTS/pk entries) laid over apply.sh's tree.
+    shutil.copytree(K90_TIP / "kernel", kernel, dirs_exist_ok=True, copy_function=copy_text)
     run(kernel, "bash", "xnu26/apply.sh")
-    tree = kernel / "xnu-src/xnu-12377.121.6"
-    run(tree, "git", "apply", LATEST / "rot23-timebase.patch")
-    run(tree, "git", "apply", LATEST / "boot-defaults.patch")
-    copy_text(PATCH / "current-20261218/xnu-src/xnu-12377.121.6/bsd/conf/files",
-                    tree / "bsd/conf/files")
+    shutil.copytree(K90_TIP / "xnu-src", kernel / "xnu-src", dirs_exist_ok=True, copy_function=copy_text)
 
 
 def prepare(config):
