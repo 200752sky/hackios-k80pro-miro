@@ -1,0 +1,91 @@
+name: air
+
+# Build libannibaleair.dylib (Mesa AIR -> NIR -> Adreno ir3) for iOS 26 arm64e from the
+# latest K90 userland AIR sources, using K90's own mk-mesa.sh + build-air.py on a macOS runner.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, k90-merge]
+    paths:
+      - ".github/workflows/air.yml"
+
+jobs:
+  air:
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      - name: Select Xcode
+        run: |
+          if [ -d /Applications/Xcode_26.6.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.6.app
+          elif [ -d /Applications/Xcode_26.5.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.5.app
+          fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Install tools and meson venv
+        run: |
+          brew install ninja bison coreutils
+          brew install gnu-patch || brew install gpatch
+          mkdir -p "$HOME/bin"
+          GBIN="$(brew --prefix gnu-patch 2>/dev/null || brew --prefix gpatch)"
+          ln -sf "$GBIN/bin/gpatch" "$HOME/bin/patch"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix ninja)/bin" >> "$GITHUB_PATH"
+          python3 -m venv "$RUNNER_TEMP/mesa-venv"
+          "$RUNNER_TEMP/mesa-venv/bin/pip" install -q meson==1.12.1 mako==1.4.3 PyYAML==6.0.3 packaging==26.0
+
+      - name: Fetch K90 userland and k90auto scripts
+        run: |
+          mkdir -p "$RUNNER_TEMP/airws"
+          cd "$RUNNER_TEMP/airws"
+          git init -q hackios-xnu-userland
+          git -C hackios-xnu-userland remote add origin https://github.com/iola1999/hackios-xnu-userland.git
+          git -C hackios-xnu-userland fetch -q --depth 1 origin a8aad6da9c08d0066ecdf65d6de26584b6804463
+          git -C hackios-xnu-userland checkout -q FETCH_HEAD
+          git clone -q --depth 1 https://github.com/iola1999/hackios-redmi-k90-annibale.git k90top
+          mkdir -p tools
+          cp -R k90top/tools/k90auto tools/k90auto
+          mkdir -p hackios-xnu-kernel/xnu-deps/build/mesa
+          ls hackios-xnu-userland/tools/mesa | head
+
+      - name: Prepare patched Mesa 26.2.5
+        run: |
+          cd "$RUNNER_TEMP/airws/hackios-xnu-userland"
+          export PATH="$HOME/bin:$(brew --prefix coreutils)/libexec/gnubin:$(brew --prefix bison)/bin:$PATH"
+          PREPARE=1 VERSION=26.2.5 SHA256=794b3d1729075dae7ebd47c7283b7ca0cdb5dec668f7f11cc0a5d82f6138a0a5 REBASE=26 bash tools/mk-mesa.sh
+          ls ../hackios-xnu-kernel/xnu-deps/build/mesa/mesa-26.2.5/src/compiler/air | head
+
+      - name: Configure arm64e meson tree
+        env:
+          AIR_VENV: ${{ runner.temp }}/mesa-venv/bin
+          AIR_BISON: /opt/homebrew/opt/bison/bin
+        run: |
+          cd "$RUNNER_TEMP/airws"
+          python3 tools/k90auto/setup-mesa-arm64e.py
+
+      - name: Build libannibaleair.dylib
+        env:
+          AIR_VENV: ${{ runner.temp }}/mesa-venv/bin
+          AIR_BISON: /opt/homebrew/opt/bison/bin
+          AIR_NINJA: /opt/homebrew/bin/ninja
+        run: |
+          cd "$RUNNER_TEMP/airws"
+          export PATH="$AIR_VENV:$(brew --prefix bison)/bin:$(brew --prefix ninja)/bin:$PATH"
+          python3 tools/k90auto/build-air.py
+          ls -l hackios-xnu-kernel/out/ios26-resume/bbmetal-device/
+          shasum -a 256 hackios-xnu-kernel/out/ios26-resume/bbmetal-device/libannibaleair.dylib
+
+      - name: Upload AIR library
+        uses: actions/upload-artifact@v4
+        with:
+          name: libannibaleair
+          path: |
+            ${{ runner.temp }}/airws/hackios-xnu-kernel/out/ios26-resume/bbmetal-device/libannibaleair.dylib
+            ${{ runner.temp }}/airws/hackios-xnu-kernel/out/ios26-resume/mesa-arm64e/air-build-record.json
+          if-no-files-found: error
+          retention-days: 14
