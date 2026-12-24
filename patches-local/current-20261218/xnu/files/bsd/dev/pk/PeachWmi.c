@@ -7,6 +7,7 @@
 #include "PeachWmi.h"
 #if defined(KERNEL)
 #include <libkern/libkern.h>
+#include <pexpert/pexpert.h>
 #else
 #include <string.h>
 #endif
@@ -396,6 +397,13 @@ void peach_wmi_receive(PeachWmi *w, const void *packet, size_t n)
     p += 4; n -= 4;
     unsigned tag = u32(p) >> 16, len = u32(p) & 0xffff;
     w->last_event = id; w->last_tag = tag;
+    if (w->mgmt_in_flight) {
+        static unsigned tx_events;
+        if (tx_events < 16) {
+            tx_events++;
+            report(w, "WMI event during mgmt tx id/taglen", id, (uint32_t)(tag << 16 | len));
+        }
+    }
     switch (id) {
     case 0x4002: /* WMI_CHAN_INFO_EVENTID: initial scan RF evidence */
         if (tag != 38 || len < 56) { bad(w); return; }
@@ -476,6 +484,7 @@ void peach_wmi_receive(PeachWmi *w, const void *packet, size_t n)
         w->vdev_stopped = 1; w->vdev_started = 0;
         break;
     case 0x7006: /* WMI_MGMT_TX_COMPLETION_EVENTID */
+        report(w, "WMI mgmt tx done event tag/len/id", (uint32_t)(tag << 16 | len), u32(p + 4));
         if (tag != TAG_MGMT_DONE || len < 12 || !w->mgmt_in_flight || w->mgmt_done ||
             u32(p + 4) != w->mgmt_id || u32(p + 12) != w->radio.pdev || u32(p + 8) > 3) {
             bad(w); return;
@@ -1389,18 +1398,39 @@ int peach_wmi_mgmt_tx(PeachWmi *w, const void *packet, size_t bytes)
     memset(w->command, 0, sizeof(w->command));
     unsigned char *p = w->command + 4;
     size_t prefix = bytes < 64 ? bytes : 64, padded = (prefix + 3) & ~(size_t)3;
-    tlv(p, TAG_MGMT_TX, 40); p32(p + 8, ++w->mgmt_id);
+    unsigned mlen = 32, mparams = 1;
+    /* Diagnostic knobs while bringing up management TX on this firmware: the mainline
+     * wmi_mgmt_send_cmd fixed part is 32 payload bytes (36 with its TLV header), while
+     * the sm8850 fw-api clone used here declared 40 payload bytes.  The trailing
+     * WMI_TAG_TX_SEND_PARAMS TLV is only required by some firmware builds. */
+#if defined(KERNEL)
+    PE_parse_boot_argn("nw_pk_mgmt_len", &mlen, sizeof(mlen));
+    PE_parse_boot_argn("nw_pk_mgmt_params", &mparams, sizeof(mparams));
+#endif
+    if (mlen != 32 && mlen != 40) mlen = 32;
+    tlv(p, TAG_MGMT_TX, mlen); p32(p + 8, ++w->mgmt_id);
     p32(p + 12, w->vdev_frequency); p32(p + 16, (uint32_t)w->mgmt_dma.iova);
     p32(p + 20, (uint32_t)(w->mgmt_dma.iova >> 32));
     p32(p + 24, (uint32_t)bytes); p32(p + 28, (uint32_t)prefix);
-    p += 44; tlv(p, 17, (unsigned)padded); p += 4;
+    p += 4 + mlen; tlv(p, 17, (unsigned)padded); p += 4;
     memcpy(p, frame, prefix); p += padded;
-    /* tx_params_valid=0 still requires this fixed TLV. */
-    tlv(p, TAG_TX_PARAMS, 8); p += 12;
-    /* Native non-MLO management TX ends at tx_send_params. */
+    if (mparams) {
+        tlv(p, TAG_TX_PARAMS, 8); p += 12;
+    }
     w->mgmt_done = 0; w->mgmt_status = 0xffffffffu;
     WTRY(w, send_command(w, 0x7008, (size_t)(p - w->command))); w->mgmt_in_flight = 1;
-    WTRY(w, wait_flag(w, &w->mgmt_done));
+    report(w, "WMI mgmt tx submitted id/len", w->mgmt_id, (uint32_t)p - (uint32_t)w->command);
+    uint64_t end = w->htc->ops.now_us(w->htc->ops.context) + 1200000;
+    int werr = 0;
+    while (!w->mgmt_done) {
+        werr = progress(w);
+        if (werr) break;
+        if (w->htc->ops.now_us(w->htc->ops.context) >= end) { werr = PeachMhiTimeout; break; }
+        w->htc->ops.sleep_us(w->htc->ops.context, 1000);
+    }
+    w->mgmt_in_flight = 0;
+    report(w, "WMI mgmt tx wait err/done", werr ? (uint32_t)(-werr) : 0, w->mgmt_done);
+    if (werr) return werr;
     return w->mgmt_status ? PeachMhiDeviceError : 0;
 }
 int peach_wmi_mgmt_rx(PeachWmi *w, PeachWmiMgmt *out)
