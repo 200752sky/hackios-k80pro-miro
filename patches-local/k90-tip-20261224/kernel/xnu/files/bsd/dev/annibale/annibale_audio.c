@@ -516,8 +516,6 @@ annibale_audio_init(void)
 	mhi_pcie_init();
 	adreno8_init();                   /* boot-arg adreno8=N: the Adreno 830's stepper, on this phone (bsd/dev/adreno8.c) */
 	annibale_outbox_init();            /* boot-arg outbox_mb=N: memory in one piece for kern.annibale.outbox (annibale_threads.c) */
-	extern void annibale_net_ring_init(void);
-	annibale_net_ring_init();          /* boot-arg net_ring_dbg=1: the host frame ring (annibale_threads.c) */
 	uint32_t audio_tone = 0;
 	(void)PE_parse_boot_argn("audio_tone", &audio_tone, sizeof(audio_tone));
 	if (audio_tone != 0) {

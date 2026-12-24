@@ -878,3 +878,12 @@ annibale_qrtr_counts(struct annibale_qrtr_counts *counts)
 	}
 	lck_mtx_unlock(&qrtr_lock);
 }
+
+static bool qrtr_trace;
+
+void
+annibale_qrtr_trace(bool on)
+{
+	qrtr_trace = on;
+	printf("qrtr: datagram trace %s\n", on ? "on" : "off");
+}

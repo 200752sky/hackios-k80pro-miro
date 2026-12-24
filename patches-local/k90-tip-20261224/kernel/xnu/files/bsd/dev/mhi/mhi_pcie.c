@@ -1472,3 +1472,10 @@ mhi_pcie_init(void)
 		thread_deallocate(thread);
 	}
 }
+
+int
+mhi_pcie_msi_report(char *text, unsigned size)
+{
+	if (text != NULL && size != 0) text[0] = '\0';
+	return 0;
+}

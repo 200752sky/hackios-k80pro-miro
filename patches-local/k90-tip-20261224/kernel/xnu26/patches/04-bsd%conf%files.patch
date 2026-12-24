@@ -80,6 +80,7 @@ index 60d8aa6..f8d3038 100644
 +bsd/dev/annibale/annibale_iris_hfi.c	standard
 +bsd/dev/annibale/annibale_sensors.c	standard
 +bsd/dev/annibale/annibale_ipa.c		standard
++bsd/dev/annibale/annibale_qtee.c	standard
 +bsd/dev/annibale/annibale_modem.c	standard
  
  bsd/libkern/crc32.c			standard
