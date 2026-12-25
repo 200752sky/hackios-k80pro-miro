@@ -578,7 +578,7 @@ download(const char *name, bool nvm)
 		}
 	}
 	if (!nvm && mode != 0) {
-		uint32_t got = hci_event(ev, sizeof(ev), hci_deadline(1000));
+		uint32_t got = hci_event(ev, sizeof(ev), hci_deadline(3000));
 
 		if (got) {
 			annibale_bt_hex("after the last piece", ev, got);
@@ -753,6 +753,9 @@ rom_answers(void)
 		uint8_t ev[64];
 		uint32_t n;
 
+		if (i != 0 && !annibale_bt_uart_reset()) {
+			return false;
+		}
 		if (!annibale_bt_uart_config(oversampling[i])) {
 			return false;
 		}
@@ -1007,7 +1010,9 @@ bring_up_with_retries(uint32_t steps)
 		bt_say("bt: bring-up attempt %u/%u failed: resetting the chip, starting over\n", k, tries);
 		bt_drop_rx_for_retry();
 		annibale_bt_uart_tx_flush("bring-up retry");
-		annibale_bt_power_cycle();
+		if (!annibale_bt_uart_reset()) {
+			bt_say("bt: bring-up attempt %u/%u: ROM reset reported a problem\n", k, tries);
+		}
 		bt_say("bt: bt_en power cycle done; waiting %u ms for the ROM\n", bt_bringup_retry_delay_ms);
 		ms(bt_bringup_retry_delay_ms);
 		if (!annibale_bt_uart_open()) {

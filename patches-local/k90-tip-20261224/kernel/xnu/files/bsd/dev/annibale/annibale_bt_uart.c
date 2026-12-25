@@ -113,7 +113,8 @@ static const uint32_t s6_parent_hz[8] = { 19200000, 600000000, 0, 0, 0, 0, 30000
 #define S_RX_FIFO_WR_ERR        (1u << 25)
 #define OPCODE_SHIFT            27
 #define UART_START_TX           1u
-#define UART_START_READ         1u
+/* (K90 tip) bits 5/6 tell the engine to keep reading through breaks and framing errors. */
+#define UART_READ               (1u << OPCODE_SHIFT | 1u << 6 | 1u << 5)
 #define PROTOCOL_UART           2u
 
 static vm_offset_t gcc, tlmm, se;
@@ -369,6 +370,27 @@ stop_uart_commands(void)
 	return true;
 }
 
+/* (K90 tip) bring-up retry: stop the sequencers, pulse BT_EN low 100 ms + high 60 ms, drain the RX FIFO. */
+bool
+annibale_bt_uart_reset(void)
+{
+	uint32_t depth, drained = 0;
+
+	if (!stop_uart_commands()) {
+		return false;
+	}
+	bool reset = mhi_pcie_reset_bt();
+	depth = rd(se + SE_HW_PARAM_1) >> 16 & 0x3f;
+	depth = depth ? depth : 16;
+	while (drained < depth && (rd(se + SE_GENI_RX_FIFO_STATUS) & 0x1ffffffu)) {
+		(void)rd(se + SE_GENI_RX_FIFO);
+		drained++;
+	}
+	rx_len = 0;
+	bt_say("bt: ROM reset drained %u RX words\n", drained);
+	return reset;
+}
+
 /* geni_se_config_packing vectors for 8-bit characters, LSB first. At 3 Mbaud the
  * last 1-3 bytes can stay in a four-character RX word until another event arrives. */
 static void
@@ -429,7 +451,7 @@ annibale_bt_uart_config(uint32_t oversampling)
 	wr(se + SE_GENI_CLK_SEL, se_clock_select);
 	wr(se + SE_GENI_M_CLK_CFG, divider << 4 | 1);
 	wr(se + SE_GENI_S_CLK_CFG, divider << 4 | 1);
-	wr(se + SE_GENI_S_CMD0, UART_START_READ << OPCODE_SHIFT);
+	wr(se + SE_GENI_S_CMD0, UART_READ);
 	rx_len = 0;
 	trace_next_rom_tx = true;
 	uart_oversampling = oversampling;
@@ -510,7 +532,7 @@ annibale_bt_uart_set_baud(uint32_t baud)
 	wr(se + SE_GENI_CLK_SEL, select);
 	wr(se + SE_GENI_M_CLK_CFG, divider << 4 | 1);
 	wr(se + SE_GENI_S_CLK_CFG, divider << 4 | 1);
-	wr(se + SE_GENI_S_CMD0, UART_START_READ << OPCODE_SHIFT);
+	wr(se + SE_GENI_S_CMD0, UART_READ);
 	se_hz = clock_hz;
 	se_clock_select = select;
 	current_baud = baud;
@@ -534,7 +556,7 @@ annibale_bt_uart_irq_clear(void)
 		wr(se + SE_GENI_S_IRQ_CLEAR, s_irq);
 	}
 	if (s_irq & CMD_DONE) {
-		wr(se + SE_GENI_S_CMD0, UART_START_READ << OPCODE_SHIFT);
+		wr(se + SE_GENI_S_CMD0, UART_READ);
 	}
 }
 

@@ -23,6 +23,7 @@
 /* clocks, pins and the engine's own checks (protocol, FIFO interface); false after saying why */
 void annibale_bt_uart_bringup_failfast(bool enabled);
 bool annibale_bt_uart_open(void);
+bool annibale_bt_uart_reset(void);
 /* mhi_pcie_power.c: park GPIO24-27 while BT_EN is pulsed low before WLAN_EN */
 void annibale_bt_uart_park(vm_offset_t tlmm_base);
 /* 8N1, RTS/CTS flow control, BT_BAUD at that oversampling (16 or 32); the receiver started, the buffer emptied */
