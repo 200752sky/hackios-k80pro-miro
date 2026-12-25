@@ -310,9 +310,19 @@ static void management_event(PeachWmi *w, const unsigned char *p, size_t n)
         report(w, "WMI RX mgmt status/pdev", u32(p + 24), u32(p + 64));
         report(w, "WMI RX mgmt frequency/bytes", frequency, bytes);
     }
+    if (w->vdev_started) {
+        report(w, "mgmt_event join n/off", (uint32_t)n, (uint32_t)off);
+        report(w, "mgmt_event join status/pdev", u32(p + 24), u32(p + 64));
+        report(w, "mgmt_event join freq/bytes", frequency, bytes);
+    }
     if (u32(p + 24) || u32(p + 64) != w->radio.pdev || bytes < 24) return;
     const unsigned char *frame = p + off + 4;
     unsigned fc = u16(frame);
+    if (w->vdev_started) {
+        report(w, "mgmt_event join fc/bytes", fc, bytes);
+        report(w, "mgmt_event join bssid0/da0", u32(frame + 16), u32(frame + 4));
+        report(w, "mgmt_event join sa0/bssid4", u32(frame + 10), u16(frame + 20));
+    }
     if (fc & 0x030f) return;
     if (w->vdev_started && !w->vdev_stop_sent && frequency == w->vdev_frequency &&
         !memcmp(frame + 16, w->vdev_bssid, 6) && !memcmp(frame + 10, w->vdev_bssid, 6) &&
@@ -485,6 +495,7 @@ void peach_wmi_receive(PeachWmi *w, const void *packet, size_t n)
         break;
     case 0x7006: /* WMI_MGMT_TX_COMPLETION_EVENTID */
         report(w, "WMI mgmt tx done event tag/len/id", (uint32_t)(tag << 16 | len), u32(p + 4));
+        if (len >= 12) report(w, "WMI mgmt tx done status/id", u32(p + 8), u32(p + 4));
         if (tag != TAG_MGMT_DONE || len < 12 || !w->mgmt_in_flight || w->mgmt_done ||
             u32(p + 4) != w->mgmt_id || u32(p + 12) != w->radio.pdev || u32(p + 8) > 3) {
             bad(w); return;
@@ -1430,6 +1441,7 @@ int peach_wmi_mgmt_tx(PeachWmi *w, const void *packet, size_t bytes)
     }
     w->mgmt_in_flight = 0;
     report(w, "WMI mgmt tx wait err/done", werr ? (uint32_t)(-werr) : 0, w->mgmt_done);
+    report(w, "WMI mgmt tx result status/id", w->mgmt_status, w->mgmt_id);
     if (werr) return werr;
     return w->mgmt_status ? PeachMhiDeviceError : 0;
 }
