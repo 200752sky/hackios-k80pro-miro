@@ -118,18 +118,14 @@ static uint8_t addr_top = TFA_ADDR_TOP;
 static uint8_t addr_bot = TFA_ADDR_BOT;
 static uint32_t current_below_eighths = 18 * 8; /* -18 dB default safe level */
 static bool current_muted = false;
-static uint32_t amp_route = ANNIBALE_AUDIO_ROUTE_SPEAKER;
-static bool amp_route_repower;          /* a live route change failed after the amplifiers were on */
 
 static lck_grp_t *amp_lock_grp;
 static lck_mtx_t *amp_lock;
-static lck_mtx_t *amp_state_lock;
 
 bool annibale_i2c_xfer(uint8_t addr, const uint8_t *wbuf, size_t wlen, uint8_t *rbuf, size_t rlen);
 void annibale_audio_amp_set_volume(uint32_t below_eighths_db, bool muted);
 bool annibale_audio_amp_probe(void);
 bool annibale_audio_amp_power(bool enable);
-bool annibale_audio_amp_set_route(uint32_t route);
 void annibale_audio_amp_status(const char *when);
 
 /* ---- Silicon errata tables from tfa986x_specific & tfa9865_specific -------------------------- */
@@ -277,7 +273,6 @@ gpio_init_once(void)
 		if (amp_lock_grp == NULL) {
 			amp_lock_grp = lck_grp_alloc_init("annibale-amp", LCK_GRP_ATTR_NULL);
 			amp_lock = lck_mtx_alloc_init(amp_lock_grp, LCK_ATTR_NULL);
-			amp_state_lock = lck_mtx_alloc_init(amp_lock_grp, LCK_ATTR_NULL);
 		}
 		tlmm_wr(GPIO_IO(PIN_SDA), 0);
 		tlmm_wr(GPIO_IO(PIN_SCL), 0);
@@ -862,14 +857,14 @@ tfa986x_powerdown_both(void)
 }
 
 static bool
-sia9197x_init_one(uint8_t addr, unsigned ch, bool enabled)
+sia9197x_init_one(uint8_t addr, unsigned ch)
 {
 	uint8_t id = 0;
 	if (!amp_reg_read8(addr, 0x00, &id)) {
 		return false;
 	}
 	say("SIA9197x ch%u at %#x: chip_id=%#x\n", ch, addr, id);
-	return amp_reg_write8(addr, 0x05, current_muted || !enabled ? 0x3fu : 0x18u) &&
+	return amp_reg_write8(addr, 0x05, current_muted ? 0x3fu : 0x18u) &&
 	       amp_reg_write8(addr, 0x06, 0x02u);
 }
 
@@ -877,24 +872,20 @@ void
 annibale_audio_amp_set_volume(uint32_t below_eighths_db, bool muted)
 {
 	gpio_init_once();
-	lck_mtx_lock(amp_state_lock);
 	current_below_eighths = below_eighths_db;
 	current_muted = muted;
 
 	if (power_state != AMP_POWER_ON || !amp_bus_online) {
-		lck_mtx_unlock(amp_state_lock);
 		return;
 	}
 	if (detected_amp == AMP_TYPE_TFA986X) {
 		(void)tfa_set_bf(addr_top, TFA6X_BF_AMPE, muted ? 0 : 1);
-		/* The bottom amplifier is off on the receiver route. */
-		(void)tfa_set_bf(addr_bot, TFA6X_BF_AMPE, muted || amp_route == ANNIBALE_AUDIO_ROUTE_RECEIVER ? 0 : 1);
+		(void)tfa_set_bf(addr_bot, TFA6X_BF_AMPE, muted ? 0 : 1);
 	} else if (detected_amp == AMP_TYPE_SIA9197X) {
 		uint8_t vol = muted ? 0x3fu : (uint8_t)MIN(0x3fu, 0x10u + below_eighths_db / 8u);
 		(void)amp_reg_write8(addr_top, 0x05, vol);
-		(void)amp_reg_write8(addr_bot, 0x05, muted || amp_route == ANNIBALE_AUDIO_ROUTE_RECEIVER ? 0x3fu : vol);
+		(void)amp_reg_write8(addr_bot, 0x05, vol);
 	}
-	lck_mtx_unlock(amp_state_lock);
 }
 
 bool
@@ -968,21 +959,8 @@ annibale_audio_amp_probe(void)
 			(void)amp_reg_read16(TFA_ADDR_BOT, TFA6X_REG_REV, &rev_bot);
 			detected_amp = AMP_TYPE_TFA986X;
 			annibale_guard_pcm_volume();
-			if (top == 0x35u && TFA_ADDR_BOT == 0x34u) {
-				/*
-				 * Redmi K80 Pro (miro) exposes TFA9866 at 0x34 and 0x35 (not K90's 0x36/0x34).
-				 * Live call testing confirmed 0x35 drives the bottom loudspeaker and 0x34 drives
-				 * the top receiver/speaker, so assign 0x34 as CH[0] RCV and 0x35 as CH[1] SPK.
-				 */
-				uint16_t tmp_rev = rev_top;
-				addr_top = TFA_ADDR_BOT;
-				addr_bot = top;
-				rev_top = rev_bot;
-				rev_bot = tmp_rev;
-			} else {
-				addr_top = top;
-				addr_bot = TFA_ADDR_BOT;
-			}
+			addr_top = top;
+			addr_bot = TFA_ADDR_BOT;
 			/* Leave both amps in PWDN=1 until ADSP I2S1 BCLK is active */
 			(void)tfa986x_powerdown_both();
 			say("detected dual NXP TFA986x amplifiers: top %#x (rev=%#x, %u mOhm), bot %#x (rev=%#x, %u mOhm)\n",
@@ -1010,11 +988,10 @@ annibale_audio_amp_probe(void)
 }
 
 /* TFA checks manager completion; SIA checks only its existing configuration transactions. */
-static bool
-annibale_audio_amp_power_locked(bool on)
+bool
+annibale_audio_amp_power(bool on)
 {
-	bool receiver = amp_route == ANNIBALE_AUDIO_ROUTE_RECEIVER;
-
+	gpio_init_once();
 	if (power_state == (on ? AMP_POWER_ON : AMP_POWER_OFF)) {
 		return true;
 	}
@@ -1023,8 +1000,7 @@ annibale_audio_amp_power_locked(bool on)
 		if (!amp_ldo_voted) {
 			return false;
 		}
-		/* GPIO67 high: the top (RCV) amplifier drives the receiver instead of the loudspeaker. */
-		gpio_push_pull(PIN_SPK_SW, receiver);
+		gpio_push_pull(PIN_SPK_SW, false);
 		gpio_push_pull(PIN_RST_TOP, tfa_rst_deassert_high);
 		gpio_push_pull(PIN_RST_BOT, tfa_rst_deassert_high);
 		if (!amp_bus_online) {
@@ -1038,18 +1014,15 @@ annibale_audio_amp_power_locked(bool on)
 				return false;
 			}
 			bool top = tfa986x_start_operating_one(addr_top, 0, TFA_CAL_TOP_MOHM);
-			/* On the receiver route the bottom (SPK) amplifier stays off: it drives the loudspeaker. */
-			bool bottom = top && (receiver ? tfa986x_powerdown_one(addr_bot) :
-			    tfa986x_start_operating_one(addr_bot, 1, TFA_CAL_BOT_MOHM));
+			bool bottom = top && tfa986x_start_operating_one(addr_bot, 1, TFA_CAL_BOT_MOHM);
 			if (!top || !bottom) {
 				bool down = tfa986x_powerdown_both();
-				say("smart amplifier startup failed (top=%d bottom=%d down=%d route=%u)\n",
-				    top, bottom, down, amp_route);
+				say("smart amplifier startup failed (top=%d bottom=%d down=%d)\n", top, bottom, down);
 				return false;
 			}
 		} else if (detected_amp == AMP_TYPE_SIA9197X) {
-			bool top = sia9197x_init_one(addr_top, 0, true);
-			bool bottom = top && sia9197x_init_one(addr_bot, 1, !receiver);
+			bool top = sia9197x_init_one(addr_top, 0);
+			bool bottom = top && sia9197x_init_one(addr_bot, 1);
 			if (!top || !bottom) {
 				power_state = AMP_POWER_UNKNOWN;
 				say("SIA9197x configuration failed (top=%d bottom=%d)\n", top, bottom);
@@ -1059,9 +1032,8 @@ annibale_audio_amp_power_locked(bool on)
 			return false;
 		}
 		power_state = AMP_POWER_ON;
-		say("smart amplifier powered on (top=%#x, bot=%#x, route=%s, below=%u.%03u dB, muted=%d)\n",
-		    addr_top, addr_bot, receiver ? "receiver" : "speaker",
-		    current_below_eighths / 8, (current_below_eighths % 8) * 125, current_muted);
+		say("smart amplifier powered on (top=%#x, bot=%#x, below=%u.%03u dB, muted=%d)\n",
+		    addr_top, addr_bot, current_below_eighths / 8, (current_below_eighths % 8) * 125, current_muted);
 	} else {
 		if (detected_amp == AMP_TYPE_TFA986X) {
 			bool down = tfa986x_powerdown_both();
@@ -1079,56 +1051,6 @@ annibale_audio_amp_power_locked(bool on)
 		say("smart amplifier powered off\n");
 	}
 	return true;
-}
-
-bool
-annibale_audio_amp_power(bool on)
-{
-	bool ok;
-
-	gpio_init_once();
-	lck_mtx_lock(amp_state_lock);
-	ok = annibale_audio_amp_power_locked(on);
-	lck_mtx_unlock(amp_state_lock);
-	return ok;
-}
-
-uint32_t
-annibale_audio_amp_get_route(void)
-{
-	return __atomic_load_n(&amp_route, __ATOMIC_ACQUIRE);
-}
-
-bool
-annibale_audio_amp_set_route(uint32_t route)
-{
-	bool ok = true;
-
-	if (route != ANNIBALE_AUDIO_ROUTE_SPEAKER && route != ANNIBALE_AUDIO_ROUTE_RECEIVER) {
-		return false;
-	}
-	gpio_init_once();
-	lck_mtx_lock(amp_state_lock);
-	/*
-	 * A live route change restarts the amplifiers with the new GPIO67 level and channel set.
-	 * If that fails the hardware may have been left off: keep the route and the retry flag so
-	 * the next request for the same route runs the power cycle again instead of trusting a
-	 * stale power_state.
-	 */
-	bool live = (route != amp_route && power_state == AMP_POWER_ON) || amp_route_repower;
-
-	if (route != amp_route) {
-		__atomic_store_n(&amp_route, route, __ATOMIC_RELEASE);
-		amp_route_repower = false;
-	}
-	if (live) {
-		ok = annibale_audio_amp_power_locked(false) &&
-		    annibale_audio_amp_power_locked(true);
-		amp_route_repower = !ok;
-		say("smart amplifier route: %s (ok=%d)\n", route == ANNIBALE_AUDIO_ROUTE_RECEIVER ? "receiver" : "speaker", ok);
-	}
-	lck_mtx_unlock(amp_state_lock);
-	return ok;
 }
 
 void
