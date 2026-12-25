@@ -914,6 +914,8 @@ static int create_scan_vdev(PeachWmi *w)
     };
     memset(w->command, 0, 4 + sizeof(old_vdev));
     memcpy(w->command + 4, old_vdev, sizeof(old_vdev));
+    /* (miro) the old log's vdev MAC is popsicle's; use the MAC the firmware actually gave us */
+    memcpy(w->command + 4 + 16, w->mac, 6);
     WTRY(w, send_command(w, 0x5001, 4 + sizeof(old_vdev)));
     w->vdev_sent = 1;
     report(w, "WMI vdev create old miro 84B submitted", 0x5001, sizeof(old_vdev));
@@ -1342,6 +1344,8 @@ int peach_wmi_vdev_start(PeachWmi *w, unsigned bss_index, unsigned pmf)
     p32(p + 20, c->power << 8 | c->power << 16);
     p32(p + 24, c->antenna | c->power << 8); p += 28;
     for (unsigned i = 0; i < 3; i++, p += 4) tlv(p, TAG_ARRAY, 0);
+    report(w, "WMI vdev start freq/mode", c->frequency, mode | ((c->flags & 2) ? 1u << 10 : 0));
+    report(w, "WMI vdev start power/antenna/flags", c->power | c->antenna << 8, c->flags);
     w->vdev_frequency = b->frequency; w->vdev_reg_generation = r->generation;
     memcpy(w->vdev_bssid, b->bssid, 6); w->mgmt_head = w->mgmt_count = 0;
     WTRY(w, send_command(w, 0x5003, (size_t)(p - w->command))); w->vdev_start_sent = 1;
