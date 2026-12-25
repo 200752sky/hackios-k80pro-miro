@@ -532,13 +532,6 @@ download(const char *name, bool nvm)
 			return false;
 		}
 		mode = data[14];
-		{
-			uint32_t h = 2166136261u;
-			for (uint32_t i = 0; i < size; i++) {
-				h = (h ^ data[i]) * 16777619u;
-			}
-			bt_say("bt: %s: patch buffer fnv32 %#x mode %u\n", name, h, mode);
-		}
 	}
 	bt_say("bt: %s: sending %u bytes in %u pieces, %s\n", name, size, (size + EDL_SEGMENT - 1) / EDL_SEGMENT,
 	    nvm || mode == 0 ? "each answered" : "unanswered");
@@ -585,20 +578,12 @@ download(const char *name, bool nvm)
 		}
 	}
 	if (!nvm && mode != 0) {
-		uint32_t got = 0;
+		uint32_t got = hci_event(ev, sizeof(ev), hci_deadline(3000));
 
-		annibale_bt_uart_status("after the last piece, before wait");
-		for (unsigned t = 0; t < 6 && got == 0; t++) {
-			got = hci_event(ev, sizeof(ev), hci_deadline(500));
-			if (got == 0) {
-				annibale_bt_uart_status("last-piece wait");
-			}
-		}
 		if (got) {
 			annibale_bt_hex("after the last piece", ev, got);
 		} else {
 			bt_say("bt: %s: no event after the last piece (download mode %u)\n", name, mode);
-			annibale_bt_uart_status("after the last-piece wait");
 		}
 	}
 	bt_say("bt: %s: taken, %u pieces\n", name, pieces);

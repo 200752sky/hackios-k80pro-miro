@@ -148,10 +148,19 @@ bt_finish_wire_frame(void)
 		} else if (p[0] == 2 && bt_said_acl++ < 20) {
 			bt_say("bt: ACL data packet (handle %#x, length %u)\n", (p[1] | p[2] << 8) & 0xfff, p[3] | p[4] << 8);
 		}
-		if (p[0] == 2 && n <= 96) {
+		if (p[0] == 4) {
+			static uint32_t rxevents;
+			if (rxevents++ < 4000) {
+				uint8_t q[64];
+				uint32_t m = n < sizeof(q) ? n : sizeof(q);
+				for (uint32_t i = 0; i < m; i++) q[i] = bt_ring[(start + i) % BT_RING];
+				annibale_bt_hex("bt: HCI event", q, m);
+			}
+		}
+		if (p[0] == 2 && n <= 128) {
 			static uint32_t rxsmall;
-			if (rxsmall++ < 500) {
-				uint8_t q[96];
+			if (rxsmall++ < 4000) {
+				uint8_t q[128];
 				uint32_t m = n < sizeof(q) ? n : sizeof(q);
 				for (uint32_t i = 0; i < m; i++) q[i] = bt_ring[(start + i) % BT_RING];
 				annibale_bt_hex("bt: RX ACL", q, m);
@@ -810,7 +819,11 @@ bt_ios_put(const uint8_t *p, uint32_t n)
 	if (n > 20 && bt_said_big++ < 30) bt_say("bt: put large n=%u first=%02x\n", n, p[0]);
 	{
 		static uint32_t txsmall;
-		if (p[0] == 2 && n <= 96 && txsmall++ < 500) annibale_bt_hex("bt: TX ACL", p, n);
+		if (p[0] == 2 && n <= 128 && txsmall++ < 4000) annibale_bt_hex("bt: TX ACL", p, n);
+	}
+	{
+		static uint32_t txcmds;
+		if (p[0] == 1 && txcmds++ < 4000) annibale_bt_hex("bt: HCI cmd", p, n < 64 ? n : 64);
 	}
 	if (bt_said_sends++ < 300) {
 		annibale_bt_hex("iOS sends (channel)", p, n < 16 ? n : 16);
