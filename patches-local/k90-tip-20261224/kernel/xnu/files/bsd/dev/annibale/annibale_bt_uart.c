@@ -370,7 +370,7 @@ stop_uart_commands(void)
 	return true;
 }
 
-/* (K90 tip) bring-up retry: stop the sequencers, pulse BT_EN low 100 ms + high 60 ms, drain the RX FIFO. */
+/* (K90 tip) bring-up retry: stop the sequencers, park the pads, pulse BT_EN low 100 ms + high 60 ms, drain RX. */
 bool
 annibale_bt_uart_reset(void)
 {
@@ -378,6 +378,9 @@ annibale_bt_uart_reset(void)
 
 	if (!stop_uart_commands()) {
 		return false;
+	}
+	if (tlmm != 0) {
+		annibale_bt_uart_park(tlmm - 0x1000UL * PIN_FIRST);
 	}
 	bool reset = mhi_pcie_reset_bt();
 	depth = rd(se + SE_HW_PARAM_1) >> 16 & 0x3f;
@@ -387,6 +390,9 @@ annibale_bt_uart_reset(void)
 		drained++;
 	}
 	rx_len = 0;
+	if (tlmm != 0) {
+		pins();
+	}
 	bt_say("bt: ROM reset drained %u RX words\n", drained);
 	return reset;
 }
