@@ -194,6 +194,7 @@ static struct {
 	struct mca_answer mca[MCA_KEPT];
 	int      (*tx_fn)(const void *data, uint32_t len);
 	bool     notified;      /* a notification came since the battery thread last looked; its wait event */
+	bool     chls_changed;  /* K90 latest SMC CHLS callback wake flag */
 	uint32_t notices;       /* notifications since boot, and the last one's opcode, notification and value */
 	uint32_t notice_op, notice_id;
 	int32_t  notice_value;
