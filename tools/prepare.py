@@ -10,9 +10,9 @@ import sys
 HERE = Path(__file__).resolve().parents[1]
 PATCH = HERE / "patches-local"
 LATEST = PATCH / "current-20261222"
-K90_TIP = PATCH / "k90-tip-20261224"
-KERNEL = "12a0a6fc951651507588c63229422c22aec25d07"
-USER = "a8aad6da9c08d0066ecdf65d6de26584b6804463"
+K90_TIP = PATCH / "k90-tip-20261228"
+KERNEL = "9f098177568e47f2f0573bf348a23e0a21f2dd04"
+USER = "74b01d9bde7f7349bb874db1c9b8460f1db2bea8"
 
 
 def run(folder, *cmd):
