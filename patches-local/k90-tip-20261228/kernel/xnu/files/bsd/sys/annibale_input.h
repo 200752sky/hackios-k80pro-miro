@@ -76,6 +76,7 @@ void annibale_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
 /* The loader's GIC description of annibale, whose EPSS and RPMh blocks an annibale driver does drive. */
 bool annibale_platform_is_annibale(void);
 void annibale_input_init(void);
+void annibale_fts_init(void); /* K80 FTS touch */
 void annibale_virtio_input_init(void);   /* boot-arg virtio_input=1: QEMU's virtio pointer and keyboard */
 void annibale_goodix_init(void);         /* boot-arg touchscreen=1: the phone's Goodix touch screen */
 void annibale_goodix_mode(uint32_t mode); /* ANNIBALE_TOUCH_MODE_* */
