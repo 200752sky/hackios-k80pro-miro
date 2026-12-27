@@ -4,6 +4,8 @@ extern long write(int fd, const void *buf, size_t len);
 extern int close(int fd);
 extern int snprintf(char *buf, size_t n, const char *fmt, ...);
 extern unsigned long time(unsigned long *t);
+extern int usleep(unsigned int us);
+extern int pthread_create(unsigned long *th, const void *attr, void *(*fn)(void *), void *arg);
 extern void *objc_getClass(const char *name);
 extern void *object_getClass(void *obj);
 extern const char *class_getName(void *cls);
@@ -51,11 +53,10 @@ static void *hook_encode_request(void *self, void *cmd) {
     snprintf(buf, sizeof(buf), "hook self=%s info=%s\n", class_getName(object_getClass(self)), info ? class_getName(object_getClass(info)) : "(nil)");
     plog(buf);
     if (info) {
-        /* dump purchaseInfo class methods once */
+        void *icls = object_getClass(info);
         static int dumped = 0;
-        if (!dumped) {
-            dumped = 1;
-            void *icls = object_getClass(info);
+        if (dumped < 2) {
+            dumped++;
             unsigned int n = 0;
             void **ms = (void **)class_copyMethodList(icls, &n);
             snprintf(buf, sizeof(buf), "info methods %u\n", n); plog(buf);
@@ -67,8 +68,7 @@ static void *hook_encode_request(void *self, void *cmd) {
             }
             if (ms) free(ms);
         }
-        void *sel_buyParams = sel_registerName("buyParams");
-        void *bp = ((void *(*)(void *, void *))objc_msgSend)(info, sel_buyParams);
+        void *bp = ((void *(*)(void *, void *))objc_msgSend)(info, sel_registerName("buyParams"));
         const char *bpclass = bp ? class_getName(object_getClass(bp)) : "(nil)";
         const char *bps = 0;
         if (bp) bps = ((const char *(*)(void *, void *))objc_msgSend)(bp, sel_registerName("UTF8String"));
@@ -83,10 +83,8 @@ static void *hook_encode_request(void *self, void *cmd) {
         if (bp && bps && isfree == 1) {
             int has1 = 0, has2 = 0;
             for (const char *p = bps; *p; p++) {
-                if (*p == 'h') {
-                    if (p[0]=='h' && p[1]=='a' && p[2]=='s' && p[3]=='C' && p[4]=='o' && p[5]=='n' && p[6]=='f' && p[7]=='i' && p[8]=='r' && p[9]=='m' && p[10]=='e' && p[11]=='d' && p[12]=='P' && p[13]=='a' && p[14]=='y' && p[15]=='m' && p[16]=='e' && p[17]=='n' && p[18]=='t' && p[19]=='S' && p[20]=='h' && p[21]=='e' && p[22]=='e' && p[23]=='t') has1 = 1;
-                    if (p[0]=='h' && p[1]=='a' && p[2]=='s' && p[3]=='B' && p[4]=='e' && p[5]=='e' && p[6]=='n' && p[7]=='A' && p[8]=='u' && p[9]=='t' && p[10]=='h' && p[11]=='e' && p[12]=='d' && p[13]=='F' && p[14]=='o' && p[15]=='r' && p[16]=='B' && p[17]=='u' && p[18]=='y') has2 = 1;
-                }
+                if (p[0]=='h' && p[1]=='a' && p[2]=='s' && p[3]=='C' && p[4]=='o' && p[5]=='n' && p[6]=='f' && p[7]=='i' && p[8]=='r' && p[9]=='m' && p[10]=='e' && p[11]=='d' && p[12]=='P' && p[13]=='a' && p[14]=='y' && p[15]=='m' && p[16]=='e' && p[17]=='n' && p[18]=='t' && p[19]=='S' && p[20]=='h' && p[21]=='e' && p[22]=='e' && p[23]=='t') has1 = 1;
+                if (p[0]=='h' && p[1]=='a' && p[2]=='s' && p[3]=='B' && p[4]=='e' && p[5]=='e' && p[6]=='n' && p[7]=='A' && p[8]=='u' && p[9]=='t' && p[10]=='h' && p[11]=='e' && p[12]=='d' && p[13]=='F' && p[14]=='o' && p[15]=='r' && p[16]=='B' && p[17]=='u' && p[18]=='y') has2 = 1;
             }
             if (!has1 || !has2) {
                 char nb[4096];
@@ -110,8 +108,13 @@ static void *hook_encode_request(void *self, void *cmd) {
     return fn ? fn(self, cmd) : 0;
 }
 
-__attribute__((constructor)) static void payfix_init(void) {
-    plog("payfix init\n");
+static void *payfix_worker(void *arg) {
+    (void)arg;
+    for (int i = 0; i < 600; i++) {
+        if (objc_getClass("AMSPurchaseRequestEncoder")) break;
+        usleep(100000);
+    }
+    plog("payfix worker installing\n");
     dump_class("AMSPurchaseRequestEncoder");
     dump_class("AMSPurchaseInfo");
     dump_class("AMSPaymentSheetTask");
@@ -124,5 +127,12 @@ __attribute__((constructor)) static void payfix_init(void) {
             method_setImplementation(m, (void *)hook_encode_request);
             plog("installed encodeRequest hook\n");
         } else plog("encodeRequest method not found\n");
-    }
+    } else plog("AMSPurchaseRequestEncoder never appeared\n");
+    return 0;
+}
+
+__attribute__((constructor)) static void payfix_init(void) {
+    plog("payfix init\n");
+    unsigned long th = 0;
+    pthread_create(&th, 0, payfix_worker, 0);
 }
