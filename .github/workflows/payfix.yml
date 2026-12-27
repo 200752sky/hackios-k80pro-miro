@@ -1,0 +1,31 @@
+name: payfix
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ k90-merge, main ]
+    paths:
+      - ".github/workflows/payfix.yml"
+      - "tools/payfix/payfix.c"
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build arm64e dylib
+        run: |
+          set -e
+          xcode-select -p
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          echo "SDK=$SDK"
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=26.0 -isysroot "$SDK" -dynamiclib -O2 -fno-objc-arc -framework Foundation -framework CoreFoundation tools/payfix/payfix.c -o libannibale-payfix.dylib
+          codesign -f -s - libannibale-payfix.dylib
+          file libannibale-payfix.dylib
+          otool -hv libannibale-payfix.dylib | head -5
+          codesign -dvvv libannibale-payfix.dylib 2>&1 | head -12 || true
+          sha256sum libannibale-payfix.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: payfix-dylib
+          path: libannibale-payfix.dylib
