@@ -299,6 +299,15 @@ annibale_gpu_speed(uint32_t *mhz, uint32_t *changes)
 	}
 }
 
+uint32_t
+annibale_gpu_speed_prepare(void)
+{
+	if (!annibale_platform_is_annibale() || !adreno8_bo_ready()) {
+		return 0u;
+	}
+	return adreno8_speed_prepare(adreno8_context_pending_fence());
+}
+
 void
 annibale_gpu_busy_total(uint64_t *microseconds)
 {
@@ -378,6 +387,11 @@ annibale_gpu_recover(void)
 	adreno8_gpu_reset_for_recovery();
 	adreno8_context_reset_for_recovery();
 	adreno8_gmu_reset_for_recovery();
+	if (adreno8_gpu_space.is_on && adreno8_space_faulted(&adreno8_gpu_space) &&
+	    (!adreno8_space_clear_fault(&adreno8_gpu_space) || !adreno8_space_sync(&adreno8_gpu_space))) {
+		recover_busy = false;
+		return annibale_gpu_recover_abort(&recover_terminal);
+	}
 	if (!adreno8_step_firmware() || !adreno8_step_gmu_start() || !adreno8_step_queues() ||
 	    !adreno8_step_tables() || !adreno8_hwsched_start() || !adreno8_step_gx_power() ||
 	    !adreno8_gpu_memory_verify() || !adreno8_gpu_cp_init() ||

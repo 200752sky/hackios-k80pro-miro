@@ -726,3 +726,7 @@ bsd/dev/pk/PeachStation.c		standard
 bsd/dev/pk/PeachTx.c		standard
 bsd/dev/pk/PeachWlfw.c		standard
 bsd/dev/pk/PeachWmi.c		standard
+bsd/dev/annibale/annibale_ir.c		standard
+bsd/dev/annibale/annibale_nfc.c		standard
+bsd/dev/annibale/annibale_spmi_adc5.c		standard
+bsd/dev/annibale/annibale_fp.c		standard
