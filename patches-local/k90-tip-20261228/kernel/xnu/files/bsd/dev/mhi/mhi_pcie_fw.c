@@ -37,6 +37,7 @@
 #include <sys/errno.h>
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/annibale_rpmh.h>
 #include <sys/annibale_qrtr.h>
 #include <sys/annibale_rest.h>
 #include <sys/annibale_wake_pin.h>
