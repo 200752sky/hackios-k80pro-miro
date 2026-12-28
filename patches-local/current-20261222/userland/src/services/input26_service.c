@@ -1511,6 +1511,7 @@ start_motion_services(IOHIDEventSystemClientRef client, IOHIDServiceClientRef pr
 	    (void *)motion_accel_service, (void *)motion_gyro_service);
 }
 
+#include "input26_thermal.inc"
 #include "input26_sensor_reader.inc"
 
 static int
