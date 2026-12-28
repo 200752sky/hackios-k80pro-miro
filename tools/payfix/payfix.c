@@ -20,6 +20,8 @@ extern void *sel_registerName(const char *name);
 extern void *objc_msgSend(void *self, void *op, ...);
 extern void free(void *p);
 extern char *strstr(const char *haystack, const char *needle);
+extern int getpid(void);
+extern void _dyld_register_func_for_add_image(void (*func)(const void *mh, long vmaddr_slide));
 
 static int logfd = -1;
 static void plog(const char *s) {
@@ -178,31 +180,35 @@ static void *hook_encode_request(void *self, void *cmd) {
     return fn ? fn(self, cmd) : 0;
 }
 
-static void *payfix_worker(void *arg) {
-    (void)arg;
-    for (int i = 0; i < 600; i++) {
-        if (objc_getClass("AMSPurchaseRequestEncoder")) break;
-        usleep(100000);
-    }
-    plog("payfix worker installing\n");
+static void install_payfix_hook(void) {
+    if (orig_encode_request) return;
+    void *cls = objc_getClass("AMSPurchaseRequestEncoder");
+    if (!cls) return;
+    char buf[80];
+    snprintf(buf, sizeof(buf), "payfix installing pid=%d\n", getpid());
+    plog(buf);
     dump_class("AMSPurchaseRequestEncoder");
     dump_class("AMSPaymentSheetTask");
     dump_class("AMSFinancePaymentSheetResponse");
     dump_class("AMSBuyParams");
-    void *cls = objc_getClass("AMSPurchaseRequestEncoder");
-    if (cls) {
-        void *m = class_getInstanceMethod(cls, sel_registerName("encodeRequest"));
-        if (m) {
-            orig_encode_request = method_getImplementation(m);
-            method_setImplementation(m, (void *)hook_encode_request);
-            plog("installed encodeRequest hook\n");
-        } else plog("encodeRequest method not found\n");
-    } else plog("AMSPurchaseRequestEncoder never appeared\n");
-    return 0;
+    void *m = class_getInstanceMethod(cls, sel_registerName("encodeRequest"));
+    if (m) {
+        orig_encode_request = method_getImplementation(m);
+        method_setImplementation(m, (void *)hook_encode_request);
+        plog("installed encodeRequest hook\n");
+    } else {
+        plog("encodeRequest method not found\n");
+    }
+}
+
+static void payfix_image_added(const void *mh, long slide) {
+    (void)mh; (void)slide;
+    if (!orig_encode_request) install_payfix_hook();
 }
 
 __attribute__((constructor)) static void payfix_init(void) {
-    plog("payfix init\n");
-    unsigned long th = 0;
-    pthread_create(&th, 0, payfix_worker, 0);
+    char buf[80];
+    snprintf(buf, sizeof(buf), "payfix init pid=%d\n", getpid());
+    plog(buf);
+    _dyld_register_func_for_add_image(payfix_image_added);
 }
