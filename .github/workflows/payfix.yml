@@ -20,7 +20,7 @@ jobs:
           xcode-select -p
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           echo "SDK=$SDK"
-          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=26.0 -isysroot "$SDK" -dynamiclib -O2 -fno-objc-arc -framework Foundation -framework CoreFoundation tools/payfix/payfix.c -o libannibale-payfix.dylib
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=26.0 -isysroot "$SDK" -dynamiclib -fblocks -O2 -fno-objc-arc -framework Foundation -framework CoreFoundation tools/payfix/payfix.c -o libannibale-payfix.dylib
           codesign -f -s - libannibale-payfix.dylib
           file libannibale-payfix.dylib
           otool -hv libannibale-payfix.dylib | head -5

@@ -28,7 +28,8 @@ static void write_response(const char *resp) {
     FILE *f = fopen(kRespTmp.UTF8String, "wb");
     if (f) { fwrite(resp, 1, strlen(resp), f); fclose(f); }
     rename(kRespTmp.UTF8String, kRespPath.UTF8String);
-    prompt_log("prompt response=%s\n", resp);
+    if (strncmp(resp, "confirm", 7) == 0) prompt_log("prompt response=confirm\n");
+    else prompt_log("prompt response=cancel\n");
 }
 
 static void dismiss_prompt(void) {
@@ -66,8 +67,17 @@ static void present_prompt(NSString *title, NSString *message, NSString *okLabel
             write_response("cancel");
             dismiss_prompt();
         }]];
+        [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+            tf.secureTextEntry = YES;
+            tf.placeholder = @"Apple ID 密码";
+            tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+            tf.autocorrectionType = UITextAutocorrectionTypeNo;
+            tf.textContentType = UITextContentTypePassword;
+        }];
         [alert addAction:[UIAlertAction actionWithTitle:okLabel style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            write_response("confirm");
+            NSString *pw = alert.textFields.firstObject.text ?: @"";
+            NSString *resp = [@"confirm\n" stringByAppendingString:pw];
+            write_response(resp.UTF8String);
             dismiss_prompt();
         }]];
         gAlert = alert;

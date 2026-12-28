@@ -20,11 +20,17 @@ extern void *sel_registerName(const char *name);
 extern void *objc_msgSend(void *self, void *op, ...);
 extern void free(void *p);
 extern char *strstr(const char *haystack, const char *needle);
+extern char *strchr(const char *s, int c);
 extern int getpid(void);
 extern void _dyld_register_func_for_add_image(void (*func)(const void *mh, long vmaddr_slide));
 extern int unlink(const char *path);
 extern int access(const char *path, int mode);
 extern int rename(const char *oldpath, const char *newpath);
+extern void *dlopen(const char *path, int mode);
+extern char *dlerror(void);
+extern size_t strlen(const char *s);
+extern int strncmp(const char *a, const char *b, size_t n);
+extern void *memset(void *s, int c, size_t n);
 
 static int logfd = -1;
 static void plog(const char *s) {
@@ -37,6 +43,12 @@ static int sel_ok(void *obj, const char *name) {
     void *sel = sel_registerName(name);
     void *resp = sel_registerName("respondsToSelector:");
     return ((char (*)(void *, void *, void *))objc_msgSend)(obj, resp, sel) ? 1 : 0;
+}
+
+static void *make_nsstr(const char *s) {
+    if (!s) s = "";
+    return ((void *(*)(void *, void *, const char *))objc_msgSend)(objc_getClass("NSString"),
+        sel_registerName("stringWithUTF8String:"), s);
 }
 
 static void dump_class(const char *name) {
@@ -60,13 +72,20 @@ static void dump_class(const char *name) {
 static void *orig_encode_request = 0;
 static void *orig_finance_init = 0;
 static void *orig_present_sheet = 0;
+static void *g_purchase_info = 0;
+static void *g_auth_results = 0;
+static volatile int g_auth_done = 0;
+static volatile int g_auth_ok = 0;
+static int g_auth_err_code = 0;
+static char g_auth_err_domain[96] = "";
+static char g_auth_err_desc[384] = "";
 
 static char g_cancel[64] = "取消";
 static char g_ok[64] = "好";
-static char g_title[256] = "App Store";
+static char g_title[256] = "使用 Apple 账户登录";
 static char g_body[2048] = "";
 
-static void copy_nsstring(void *obj, char *out, size_t n) {
+static void copy_nsstring_raw(void *obj, char *out, size_t n) {
     if (!out || n == 0) return;
     out[0] = 0;
     if (!obj || !sel_ok(obj, "UTF8String")) return;
@@ -75,6 +94,74 @@ static void copy_nsstring(void *obj, char *out, size_t n) {
     size_t i = 0;
     while (s[i] && i + 1 < n) { out[i] = s[i]; i++; }
     out[i] = 0;
+}
+
+static void get_apple_id(char *out, size_t n) {
+    if (!out || n == 0) return;
+    out[0] = 0;
+    if (!g_purchase_info) return;
+    void *targets[2];
+    targets[0] = sel_ok(g_purchase_info, "account")
+        ? ((void *(*)(void *, void *))objc_msgSend)(g_purchase_info, sel_registerName("account")) : 0;
+    targets[1] = g_purchase_info;
+    const char *names[] = {"username", "accountName", "appleID", "appleId", "dsid"};
+    for (int t = 0; t < 2; t++) {
+        if (!targets[t]) continue;
+        for (int i = 0; i < 5; i++) {
+            if (sel_ok(targets[t], names[i])) {
+                void *v = ((void *(*)(void *, void *))objc_msgSend)(targets[t], sel_registerName(names[i]));
+                if (v) {
+                    copy_nsstring_raw(v, out, n);
+                    if (out[0]) return;
+                }
+            }
+        }
+    }
+}
+
+static int match_at(const char *s, const char *lit) {
+    size_t n = strlen(lit);
+    return strncmp(s, lit, n) == 0;
+}
+
+static void clean_text(const char *in, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = 0;
+    if (!in) return;
+    char appleid[256];
+    get_apple_id(appleid, sizeof(appleid));
+    if (!appleid[0]) snprintf(appleid, sizeof(appleid), "Apple 账户");
+    size_t j = 0;
+    for (size_t i = 0; in[i] && j + 1 < cap; ) {
+        if (match_at(in + i, "%%appleId%%") || match_at(in + i, "%%appleID%%") || match_at(in + i, "%%appleid%%")) {
+            size_t l = 11;
+            for (size_t k = 0; k < strlen(appleid) && j + 1 < cap; k++) out[j++] = appleid[k];
+            i += l;
+        } else if (match_at(in + i, "%%appleId%%")) {
+            i += 11;
+        } else if (strncmp(in + i, "%%image_", 8) == 0) {
+            const char *end = strstr(in + i + 8, "%%");
+            if (end) i = (size_t)(end - in) + 2;
+            else { out[j++] = in[i++]; }
+        } else if (strncmp(in + i, "%image_", 7) == 0) {
+            const char *end = strchr(in + i + 7, '%');
+            if (end) i = (size_t)(end - in) + 1;
+            else { out[j++] = in[i++]; }
+        } else if (match_at(in + i, "%appleId%") || match_at(in + i, "%appleID%")) {
+            size_t l = 9;
+            for (size_t k = 0; k < strlen(appleid) && j + 1 < cap; k++) out[j++] = appleid[k];
+            i += l;
+        } else {
+            out[j++] = in[i++];
+        }
+    }
+    out[j] = 0;
+}
+
+static void copy_nsstring(void *obj, char *out, size_t n) {
+    char raw[1536];
+    copy_nsstring_raw(obj, raw, sizeof(raw));
+    clean_text(raw, out, n);
 }
 
 static void append_body(const char *s) {
@@ -93,34 +180,28 @@ static void *hook_finance_init(void *self, void *cmd, void *dict, int a, int b, 
         void *objSel = sel_registerName("objectForKey:");
         void *mcopySel = sel_registerName("mutableCopy");
         void *setSel = sel_registerName("setObject:forKey:");
-        void *strSel = sel_registerName("stringWithUTF8String:");
         void *nscls = objc_getClass("NSString");
-        void *dialog = ((void *(*)(void *, void *, void *))objc_msgSend)(dict, objSel,
-            ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, strSel, "dialog"));
+        void *dialog = ((void *(*)(void *, void *, void *))objc_msgSend)(dict, objSel, make_nsstr("dialog"));
         if (dialog) {
             char tmp[1024];
-            copy_nsstring(((void *(*)(void *, void *, void *))objc_msgSend)(dialog, objSel,
-                ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, strSel, "cancelButtonString")), g_cancel, sizeof(g_cancel));
-            copy_nsstring(((void *(*)(void *, void *, void *))objc_msgSend)(dialog, objSel,
-                ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, strSel, "okButtonString")), g_ok, sizeof(g_ok));
-            void *message = ((void *(*)(void *, void *, void *))objc_msgSend)(dialog, objSel,
-                ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, strSel, "message"));
-            void *explanation = ((void *(*)(void *, void *, void *))objc_msgSend)(dialog, objSel,
-                ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, strSel, "explanation"));
-            void *psi = ((void *(*)(void *, void *, void *))objc_msgSend)(dialog, objSel,
-                ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, strSel, "paymentSheetInfo"));
+            copy_nsstring(((void *(*)(void *, void *, void *))objc_msgSend)(dialog, objSel, make_nsstr("cancelButtonString")), g_cancel, sizeof(g_cancel));
+            copy_nsstring(((void *(*)(void *, void *, void *))objc_msgSend)(dialog, objSel, make_nsstr("okButtonString")), g_ok, sizeof(g_ok));
+            void *message = ((void *(*)(void *, void *, void *))objc_msgSend)(dialog, objSel, make_nsstr("message"));
+            void *explanation = ((void *(*)(void *, void *, void *))objc_msgSend)(dialog, objSel, make_nsstr("explanation"));
+            void *psi = ((void *(*)(void *, void *, void *))objc_msgSend)(dialog, objSel, make_nsstr("paymentSheetInfo"));
             g_body[0] = 0;
-            copy_nsstring(message, tmp, sizeof(tmp)); append_body(tmp);
-            copy_nsstring(explanation, tmp, sizeof(tmp)); append_body(tmp);
+            if (message) {
+                copy_nsstring(message, g_title, sizeof(g_title));
+                if (!g_title[0]) snprintf(g_title, sizeof(g_title), "使用 Apple 账户登录");
+            }
+            if (explanation) { copy_nsstring(explanation, tmp, sizeof(tmp)); append_body(tmp); }
             if (psi) {
-                void *ptitle = ((void *(*)(void *, void *, void *))objc_msgSend)(psi, objSel,
-                    ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, strSel, "title"));
+                void *ptitle = ((void *(*)(void *, void *, void *))objc_msgSend)(psi, objSel, make_nsstr("title"));
                 if (ptitle) {
-                    copy_nsstring(((void *(*)(void *, void *, void *))objc_msgSend)(ptitle, objSel,
-                        ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, strSel, "value")), g_title, sizeof(g_title));
+                    copy_nsstring(((void *(*)(void *, void *, void *))objc_msgSend)(ptitle, objSel, make_nsstr("value")), tmp, sizeof(tmp));
+                    append_body(tmp);
                 }
-                void *salable = ((void *(*)(void *, void *, void *))objc_msgSend)(psi, objSel,
-                    ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, strSel, "salableInfo"));
+                void *salable = ((void *(*)(void *, void *, void *))objc_msgSend)(psi, objSel, make_nsstr("salableInfo"));
                 if (salable && sel_ok(salable, "count") && sel_ok(salable, "objectAtIndex:")) {
                     unsigned long cnt = ((unsigned long (*)(void *, void *))objc_msgSend)(salable, sel_registerName("count"));
                     for (unsigned long i = 0; i < cnt && i < 8; i++) {
@@ -128,44 +209,37 @@ static void *hook_finance_init(void *self, void *cmd, void *dict, int a, int b, 
                         copy_nsstring(it, tmp, sizeof(tmp)); append_body(tmp);
                     }
                 }
-                void *flex = ((void *(*)(void *, void *, void *))objc_msgSend)(psi, objSel,
-                    ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, strSel, "flexList"));
+                void *flex = ((void *(*)(void *, void *, void *))objc_msgSend)(psi, objSel, make_nsstr("flexList"));
                 if (flex && sel_ok(flex, "count") && sel_ok(flex, "objectAtIndex:")) {
                     unsigned long cnt = ((unsigned long (*)(void *, void *))objc_msgSend)(flex, sel_registerName("count"));
                     for (unsigned long i = 0; i < cnt && i < 8; i++) {
                         void *it = ((void *(*)(void *, void *, unsigned long))objc_msgSend)(flex, sel_registerName("objectAtIndex:"), i);
                         if (!it) continue;
-                        void *val = ((void *(*)(void *, void *, void *))objc_msgSend)(it, objSel,
-                            ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, strSel, "value"));
+                        void *val = ((void *(*)(void *, void *, void *))objc_msgSend)(it, objSel, make_nsstr("value"));
                         copy_nsstring(val, tmp, sizeof(tmp)); append_body(tmp);
                     }
                 }
             }
-            plog("captured apple dialog: title="); plog(g_title); plog(" ok="); plog(g_ok); plog(" cancel="); plog(g_cancel); plog("\n");
+            plog("captured apple dialog title="); plog(g_title); plog("\n");
             plog("apple dialog body="); plog(g_body); plog("\n");
             void *mdict = sel_ok(dict, "mutableCopy") ? ((void *(*)(void *, void *))objc_msgSend)(dict, mcopySel) : 0;
             void *mdialog = (mdict && sel_ok(dialog, "mutableCopy")) ? ((void *(*)(void *, void *))objc_msgSend)(dialog, mcopySel) : 0;
-            void *okaction = mdialog ? ((void *(*)(void *, void *, void *))objc_msgSend)(mdialog, objSel,
-                ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, strSel, "okButtonAction")) : 0;
+            void *okaction = mdialog ? ((void *(*)(void *, void *, void *))objc_msgSend)(mdialog, objSel, make_nsstr("okButtonAction")) : 0;
             if (okaction) {
                 void *mok = sel_ok(okaction, "mutableCopy") ? ((void *(*)(void *, void *))objc_msgSend)(okaction, mcopySel) : 0;
-                void *bpstr = mok ? ((void *(*)(void *, void *, void *))objc_msgSend)(mok, objSel,
-                    ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, strSel, "buyParams")) : 0;
+                void *bpstr = mok ? ((void *(*)(void *, void *, void *))objc_msgSend)(mok, objSel, make_nsstr("buyParams")) : 0;
                 if (bpstr && sel_ok(bpstr, "UTF8String")) {
                     const char *bps = ((const char *(*)(void *, void *))objc_msgSend)(bpstr, sel_registerName("UTF8String"));
-                    if (bps && !strstr(bps, "hasBeenAuthedForBuy")) {
+                    if (bps) {
                         char nb[8192];
                         unsigned long t = time(0);
                         snprintf(nb, sizeof(nb), "%s&hasBeenAuthedForBuy=true&hasConfirmedPaymentSheet=true&confirmedPaymentUUID=%08lx-5d01-4bd6-90aa-%012lx",
                                  bps, (t & 0xffffffffUL), ((t * 2654435761UL) & 0xffffffffffffUL));
-                        void *ns = ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, strSel, nb);
-                        void *kbp = ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, strSel, "buyParams");
-                        void *kok = ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, strSel, "okButtonAction");
-                        void *kdg = ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, strSel, "dialog");
+                        void *ns = make_nsstr(nb);
                         if (ns) {
-                            ((void (*)(void *, void *, void *, void *))objc_msgSend)(mok, setSel, ns, kbp);
-                            ((void (*)(void *, void *, void *, void *))objc_msgSend)(mdialog, setSel, mok, kok);
-                            ((void (*)(void *, void *, void *, void *))objc_msgSend)(mdict, setSel, mdialog, kdg);
+                            ((void (*)(void *, void *, void *, void *))objc_msgSend)(mok, setSel, ns, make_nsstr("buyParams"));
+                            ((void (*)(void *, void *, void *, void *))objc_msgSend)(mdialog, setSel, mok, make_nsstr("okButtonAction"));
+                            ((void (*)(void *, void *, void *, void *))objc_msgSend)(mdict, setSel, mdialog, make_nsstr("dialog"));
                             newdict = mdict;
                             plog("appended flags to apple dialog okButtonAction.buyParams\n");
                         }
@@ -180,8 +254,93 @@ static void *hook_finance_init(void *self, void *cmd, void *dict, int a, int b, 
     return 0;
 }
 
+static void run_authkit_authenticate(const char *appleid, const char *password) {
+    g_auth_done = 0;
+    g_auth_ok = 0;
+    g_auth_results = 0;
+    g_auth_err_code = 0;
+    g_auth_err_domain[0] = 0;
+    g_auth_err_desc[0] = 0;
+    void *ak = dlopen("/System/Library/PrivateFrameworks/AuthKit.framework/AuthKit", 2);
+    plog(ak ? "authkit dlopen ok\n" : "authkit dlopen failed\n");
+    void *ctxcls = objc_getClass("AKAppleIDAuthenticationContext");
+    void *ctlcls = objc_getClass("AKAppleIDAuthenticationController");
+    if (!ctxcls || !ctlcls) {
+        plog("authkit classes unavailable\n");
+        g_auth_done = 1;
+        return;
+    }
+    void *ctx = ((void *(*)(void *, void *))objc_msgSend)(
+        ((void *(*)(void *, void *))objc_msgSend)(ctxcls, sel_registerName("alloc")),
+        sel_registerName("init"));
+    void *ctl = ((void *(*)(void *, void *))objc_msgSend)(
+        ((void *(*)(void *, void *))objc_msgSend)(ctlcls, sel_registerName("alloc")),
+        sel_registerName("init"));
+    if (!ctx || !ctl) {
+        plog("authkit alloc failed\n");
+        g_auth_done = 1;
+        return;
+    }
+    if (sel_ok(ctx, "setUsername:")) {
+        ((void (*)(void *, void *, void *))objc_msgSend)(ctx, sel_registerName("setUsername:"), make_nsstr(appleid));
+    }
+    const char *pwsetters[] = {"_setPassword:", "setPassword:", "setRawPassword:"};
+    int pwset = 0;
+    for (int i = 0; i < 3; i++) {
+        if (sel_ok(ctx, pwsetters[i])) {
+            ((void (*)(void *, void *, void *))objc_msgSend)(ctx, sel_registerName(pwsetters[i]), make_nsstr(password));
+            plog("authkit password set\n");
+            pwset = 1;
+            break;
+        }
+    }
+    if (!pwset) plog("authkit no password setter\n");
+    if (sel_ok(ctx, "setReason:")) {
+        ((void (*)(void *, void *, void *))objc_msgSend)(ctx, sel_registerName("setReason:"), make_nsstr("App Store purchase authorization"));
+    }
+    if (!sel_ok(ctl, "authenticateWithContext:completion:")) {
+        plog("authkit authenticate method missing\n");
+        g_auth_done = 1;
+        return;
+    }
+    void (^completion)(void *, void *) = ^(void *results, void *error) {
+        if (results) ((void *(*)(void *, void *))objc_msgSend)(results, sel_registerName("retain"));
+        if (error) ((void *(*)(void *, void *))objc_msgSend)(error, sel_registerName("retain"));
+        g_auth_results = results;
+        if (error) {
+            if (sel_ok(error, "domain")) {
+                void *d = ((void *(*)(void *, void *))objc_msgSend)(error, sel_registerName("domain"));
+                copy_nsstring_raw(d, g_auth_err_domain, sizeof(g_auth_err_domain));
+            }
+            if (sel_ok(error, "code")) {
+                g_auth_err_code = (int)((long (*)(void *, void *))objc_msgSend)(error, sel_registerName("code"));
+            }
+            if (sel_ok(error, "localizedDescription")) {
+                void *d = ((void *(*)(void *, void *))objc_msgSend)(error, sel_registerName("localizedDescription"));
+                copy_nsstring_raw(d, g_auth_err_desc, sizeof(g_auth_err_desc));
+            }
+        }
+        __atomic_store_n(&g_auth_ok, (results != 0 && error == 0) ? 1 : 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_auth_done, 1, __ATOMIC_RELEASE);
+    };
+    void *cbptr = *(void **)&completion;
+    ((void (*)(void *, void *, void *, void *))objc_msgSend)(ctl, sel_registerName("authenticateWithContext:completion:"), ctx, cbptr);
+    for (int i = 0; i < 1200 && !__atomic_load_n(&g_auth_done, __ATOMIC_ACQUIRE); i++) {
+        usleep(100000);
+    }
+    if (!__atomic_load_n(&g_auth_done, __ATOMIC_ACQUIRE)) {
+        plog("authkit timed out\n");
+    } else if (__atomic_load_n(&g_auth_ok, __ATOMIC_ACQUIRE)) {
+        plog("authkit auth success\n");
+    } else {
+        char eb[512];
+        snprintf(eb, sizeof(eb), "authkit auth failed domain=%s code=%d desc=%s\n", g_auth_err_domain, g_auth_err_code, g_auth_err_desc);
+        plog(eb);
+    }
+}
+
 static void hook_present_sheet(void *self, void *cmd, void *request) {
-    plog("present sheet intercepted; showing apple dialog to user\n");
+    plog("present sheet intercepted; showing original apple dialog\n");
     char req[4096];
     snprintf(req, sizeof(req), "%s\n%s\n%s\n%s\n", g_cancel, g_ok, g_title, g_body);
     int rf = open("/private/var/tmp/hakios_prompt_req.tmp", 0x241, 0644);
@@ -192,16 +351,31 @@ static void hook_present_sheet(void *self, void *cmd, void *request) {
         unlink("/private/var/tmp/hakios_prompt_resp");
         plog("prompt waiting for user\n");
         int confirmed = 0;
-        for (int wi = 0; wi < 1200; wi++) {
+        char password[256] = "";
+        for (int wi = 0; wi < 1800; wi++) {
             if (access("/private/var/tmp/hakios_prompt_resp", 0) == 0) {
-                char rb[32];
+                char rb[384];
                 int fd = open("/private/var/tmp/hakios_prompt_resp", 0);
                 int rn2 = fd >= 0 ? (int)read(fd, rb, sizeof(rb) - 1) : -1;
                 if (fd >= 0) close(fd);
                 if (rn2 > 0) {
                     rb[rn2] = 0;
-                    confirmed = strstr(rb, "confirm") != 0;
-                    plog(confirmed ? "prompt user confirmed\n" : "prompt user cancelled\n");
+                    if (strstr(rb, "confirm")) {
+                        confirmed = 1;
+                        char *nl = strchr(rb, '\n');
+                        if (nl) {
+                            nl++;
+                            while (*nl == '\r' || *nl == '\n') nl++;
+                            size_t pl = strlen(nl);
+                            while (pl > 0 && (nl[pl - 1] == '\r' || nl[pl - 1] == '\n')) pl--;
+                            if (pl >= sizeof(password)) pl = sizeof(password) - 1;
+                            for (size_t k = 0; k < pl; k++) password[k] = nl[k];
+                            password[pl] = 0;
+                        }
+                        plog("prompt user confirmed (password entered)\n");
+                    } else {
+                        plog("prompt user cancelled\n");
+                    }
                 }
                 break;
             }
@@ -210,13 +384,25 @@ static void hook_present_sheet(void *self, void *cmd, void *request) {
         unlink("/private/var/tmp/hakios_prompt_req");
         unlink("/private/var/tmp/hakios_prompt_resp");
         if (confirmed) {
-            if (sel_ok(self, "_authorizePaymentWithAuthKitResults:")) {
-                void *empty = ((void *(*)(void *, void *))objc_msgSend)(objc_getClass("NSDictionary"), sel_registerName("dictionary"));
-                ((void (*)(void *, void *, void *))objc_msgSend)(self, sel_registerName("_authorizePaymentWithAuthKitResults:"), empty);
-                plog("called _authorizePaymentWithAuthKitResults:\n");
-                return;
+            char appleid[256];
+            get_apple_id(appleid, sizeof(appleid));
+            if (!appleid[0]) snprintf(appleid, sizeof(appleid), "unknown");
+            plog("starting authkit authentication for apple id\n");
+            if (password[0]) {
+                run_authkit_authenticate(appleid, password);
+            } else {
+                plog("empty password, skipping authkit\n");
             }
-            plog("_authorizePaymentWithAuthKitResults: missing\n");
+            if (__atomic_load_n(&g_auth_done, __ATOMIC_ACQUIRE) && __atomic_load_n(&g_auth_ok, __ATOMIC_ACQUIRE) && g_auth_results) {
+                if (sel_ok(self, "_authorizePaymentWithAuthKitResults:")) {
+                    ((void (*)(void *, void *, void *))objc_msgSend)(self, sel_registerName("_authorizePaymentWithAuthKitResults:"), g_auth_results);
+                    plog("called _authorizePaymentWithAuthKitResults: with authkit results\n");
+                    memset(password, 0, sizeof(password));
+                    return;
+                }
+                plog("_authorizePaymentWithAuthKitResults: missing\n");
+            }
+            memset(password, 0, sizeof(password));
         } else {
             if (sel_ok(self, "cancel")) {
                 ((char (*)(void *, void *))objc_msgSend)(self, sel_registerName("cancel"));
@@ -233,7 +419,17 @@ static void hook_present_sheet(void *self, void *cmd, void *request) {
 }
 
 static void *hook_encode_request(void *self, void *cmd) {
-    plog("hook_encode_request enter (no silent flags)\n");
+    plog("hook_encode_request enter\n");
+    if (sel_ok(self, "purchaseInfo")) {
+        void *info = ((void *(*)(void *, void *))objc_msgSend)(self, sel_registerName("purchaseInfo"));
+        if (info) {
+            g_purchase_info = info;
+            char uid[256];
+            get_apple_id(uid, sizeof(uid));
+            plog("purchaseInfo captured; account id resolved=");
+            plog(uid[0] ? "yes\n" : "no\n");
+        }
+    }
     void *(*fn)(void *, void *) = (void *(*)(void *, void *))orig_encode_request;
     return fn ? fn(self, cmd) : 0;
 }
