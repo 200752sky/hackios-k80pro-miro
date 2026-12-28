@@ -90,10 +90,10 @@ static void append_body(const char *s) {
 static void *hook_finance_init(void *self, void *cmd, void *dict, int a, int b, int c, void *taskInfo) {
     void *newdict = dict;
     if (dict) {
-        SEL objSel = sel_registerName("objectForKey:");
-        SEL mcopySel = sel_registerName("mutableCopy");
-        SEL setSel = sel_registerName("setObject:forKey:");
-        SEL strSel = sel_registerName("stringWithUTF8String:");
+        void *objSel = sel_registerName("objectForKey:");
+        void *mcopySel = sel_registerName("mutableCopy");
+        void *setSel = sel_registerName("setObject:forKey:");
+        void *strSel = sel_registerName("stringWithUTF8String:");
         void *nscls = objc_getClass("NSString");
         void *dialog = ((void *(*)(void *, void *, void *))objc_msgSend)(dict, objSel,
             ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, strSel, "dialog"));
