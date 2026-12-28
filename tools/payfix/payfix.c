@@ -3,7 +3,6 @@ typedef unsigned long size_t;
 extern int open(const char *path, int flags, ...);
 extern long write(int fd, const void *buf, size_t len);
 extern int close(int fd);
-extern int read(int fd, void *buf, size_t n);
 extern int snprintf(char *buf, size_t n, const char *fmt, ...);
 extern unsigned long time(unsigned long *t);
 extern int usleep(unsigned int us);
@@ -32,7 +31,6 @@ extern void *dlopen(const char *path, int mode);
 extern char *dlerror(void);
 extern size_t strlen(const char *s);
 extern int strncmp(const char *a, const char *b, size_t n);
-extern void *memset(void *s, int c, size_t n);
 
 static void plog(const char *s) {
     int fd = open("/private/var/tmp/payfix.log", 0x209 /*O_WRONLY|O_APPEND|O_CREAT*/, 0666);
