@@ -1,3 +1,4 @@
+#include <dispatch/dispatch.h>
 typedef unsigned long size_t;
 extern int open(const char *path, int flags, ...);
 extern long write(int fd, const void *buf, size_t len);
@@ -27,10 +28,6 @@ extern int unlink(const char *path);
 extern int access(const char *path, int mode);
 extern int rename(const char *oldpath, const char *newpath);
 extern int chmod(const char *path, int mode);
-typedef void (^pf_block_t)(void);
-extern void *dispatch_get_main_queue(void);
-extern void dispatch_after(unsigned long long when, void *queue, pf_block_t block);
-extern unsigned long long dispatch_time(unsigned long long when, long long delta);
 extern void *dlopen(const char *path, int mode);
 extern char *dlerror(void);
 extern size_t strlen(const char *s);
