@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#include <sys/stat.h>
 
 @interface NSObject (SBDynamic)
 + (id)sharedInstance;
@@ -24,11 +25,12 @@ static NSString *gAlertTitle = nil;
 static NSString *gAlertMessage = nil;
 static NSString *gAlertOk = nil;
 static NSString *gAlertCancel = nil;
-static UIAlertController *gActiveAlert = nil;
+static UIViewController *gActiveController = nil;
 
 static void prompt_log(const char *fmt, ...) {
     int fd = open("/private/var/tmp/hakios_prompt.log", 0x209, 0644);
     if (fd < 0) return;
+    chmod("/private/var/tmp/hakios_prompt.log", 0666);
     char buf[1024];
     va_list ap; va_start(ap, fmt);
     int n = vsnprintf(buf, sizeof(buf), fmt, ap);
@@ -45,21 +47,6 @@ static void write_response(const char *resp) {
     else prompt_log("prompt response=cancel\n");
 }
 
-static void dump_class_methods(const char *name) {
-    Class cls = NSClassFromString([NSString stringWithUTF8String:name]);
-    prompt_log("class %s %s\n", name, cls ? "FOUND" : "MISSING");
-    if (!cls) return;
-    unsigned int n = 0;
-    Method *ms = class_copyMethodList(cls, &n);
-    for (unsigned int i = 0; i < n; i++) {
-        const char *s = sel_getName(method_getName(ms[i]));
-        if (s && (strstr(s, "alert") || strstr(s, "Alert") || strstr(s, "dismiss") || strstr(s, "configure"))) {
-            prompt_log("  %s | %s\n", s, method_getTypeEncoding(ms[i]) ? method_getTypeEncoding(ms[i]) : "");
-        }
-    }
-    free(ms);
-}
-
 static void dismiss_prompt_item(id item) {
     @try {
         id ctl = [(id)NSClassFromString(@"SBAlertItemsController") sharedInstance];
@@ -71,39 +58,154 @@ static void dismiss_prompt_item(id item) {
     } @catch (NSException *e) {
         prompt_log("dismiss exception %s\n", e.reason.UTF8String ?: "");
     }
-    gActiveAlert = nil;
+    gActiveController = nil;
     gShowing = NO;
 }
 
-static UIAlertController *hak_alertController(id self, SEL _cmd) {
-    (void)_cmd;
-    if (gActiveAlert) { prompt_log("hak_alertController returning cached alert\n"); return gActiveAlert; }
-    prompt_log("hak_alertController called\n");
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:gAlertTitle
-        message:gAlertMessage preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:gAlertCancel style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
-        write_response("cancel");
-        dismiss_prompt_item(self);
-    }]];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.secureTextEntry = YES;
-        tf.placeholder = @"Apple ID 密码";
-        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
-        tf.autocorrectionType = UITextAutocorrectionTypeNo;
-        tf.textContentType = UITextContentTypePassword;
-    }];
-    [alert addAction:[UIAlertAction actionWithTitle:gAlertOk style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        NSString *pw = alert.textFields.firstObject.text ?: @"";
-        NSString *resp = [@"confirm\n" stringByAppendingString:pw];
-        write_response(resp.UTF8String);
-        dismiss_prompt_item(self);
-    }]];
-    gActiveAlert = alert;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(350 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-        UITextField *tf = alert.textFields.firstObject;
-        [tf becomeFirstResponder];
+@interface HakiosPromptViewController : UIViewController <UITextFieldDelegate>
+@property (nonatomic, copy) NSString *promptTitle;
+@property (nonatomic, copy) NSString *promptMessage;
+@property (nonatomic, copy) NSString *okLabel;
+@property (nonatomic, copy) NSString *cancelLabel;
+@property (nonatomic, copy) void (^onDone)(NSString *response);
+@property (nonatomic, strong) UITextField *passwordField;
+@property (nonatomic, strong) UIView *card;
+@end
+
+@implementation HakiosPromptViewController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
+    self.view.userInteractionEnabled = YES;
+    UIView *card = [[UIView alloc] init];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    card.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    card.layer.cornerRadius = 16;
+    card.layer.masksToBounds = YES;
+    [self.view addSubview:card];
+    self.card = card;
+
+    UIStackView *stack = [[UIStackView alloc] init];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 12;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:stack];
+
+    UILabel *title = [[UILabel alloc] init];
+    title.text = self.promptTitle;
+    title.font = [UIFont boldSystemFontOfSize:18];
+    title.textAlignment = NSTextAlignmentCenter;
+    title.numberOfLines = 0;
+    title.textColor = [UIColor labelColor];
+    [stack addArrangedSubview:title];
+
+    UILabel *msg = [[UILabel alloc] init];
+    msg.text = self.promptMessage;
+    msg.font = [UIFont systemFontOfSize:14];
+    msg.textAlignment = NSTextAlignmentCenter;
+    msg.numberOfLines = 0;
+    msg.textColor = [UIColor secondaryLabelColor];
+    [stack addArrangedSubview:msg];
+
+    UITextField *tf = [[UITextField alloc] init];
+    tf.placeholder = @"Apple ID 密码";
+    tf.secureTextEntry = YES;
+    tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    tf.autocorrectionType = UITextAutocorrectionTypeNo;
+    tf.textContentType = UITextContentTypePassword;
+    tf.borderStyle = UITextBorderStyleRoundedRect;
+    tf.font = [UIFont systemFontOfSize:16];
+    tf.delegate = self;
+    tf.returnKeyType = UIReturnKeyDone;
+    tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    [tf.heightAnchor constraintEqualToConstant:38].active = YES;
+    [stack addArrangedSubview:tf];
+    self.passwordField = tf;
+
+    UIStackView *buttons = [[UIStackView alloc] init];
+    buttons.axis = UILayoutConstraintAxisHorizontal;
+    buttons.spacing = 12;
+    buttons.distribution = UIStackViewDistributionFillEqually;
+    UIButton *cancel = [UIButton buttonWithType:UIButtonTypeSystem];
+    [cancel setTitle:self.cancelLabel forState:UIControlStateNormal];
+    [cancel addTarget:self action:@selector(tapCancel) forControlEvents:UIControlEventTouchUpInside];
+    UIButton *ok = [UIButton buttonWithType:UIButtonTypeSystem];
+    [ok setTitle:self.okLabel forState:UIControlStateNormal];
+    ok.titleLabel.font = [UIFont boldSystemFontOfSize:17];
+    [ok addTarget:self action:@selector(tapOK) forControlEvents:UIControlEventTouchUpInside];
+    [buttons addArrangedSubview:cancel];
+    [buttons addArrangedSubview:ok];
+    [buttons.heightAnchor constraintEqualToConstant:40].active = YES;
+    [stack addArrangedSubview:buttons];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [card.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [card.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
+        [card.widthAnchor constraintEqualToConstant:320],
+        [card.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.view.leadingAnchor constant:24],
+        [card.trailingAnchor constraintLessThanOrEqualToAnchor:self.view.trailingAnchor constant:-24],
+        [stack.topAnchor constraintEqualToAnchor:card.topAnchor constant:20],
+        [stack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-20],
+        [stack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:20],
+        [stack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-20],
+    ]];
+    prompt_log("custom prompt vc loaded title len=%lu msg len=%lu\n",
+               (unsigned long)self.promptTitle.length, (unsigned long)self.promptMessage.length);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    prompt_log("custom prompt viewDidAppear main=%d\n", [NSThread isMainThread]);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(250 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        [self.passwordField becomeFirstResponder];
     });
-    return alert;
+}
+
+- (void)tapCancel {
+    prompt_log("custom prompt cancel tapped\n");
+    write_response("cancel");
+    if (self.onDone) self.onDone(@"cancel");
+}
+
+- (void)tapOK {
+    NSString *pw = self.passwordField.text ?: @"";
+    prompt_log("custom prompt ok tapped pwlen=%lu\n", (unsigned long)pw.length);
+    NSString *resp = [@"confirm\n" stringByAppendingString:pw];
+    write_response(resp.UTF8String);
+    if (self.onDone) self.onDone(@"confirm");
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    [self tapOK];
+    return YES;
+}
+@end
+
+static UIViewController *hak_alertController(id self, SEL _cmd) {
+    (void)_cmd;
+    if (gActiveController) {
+        prompt_log("hak_alertController returning cached vc\n");
+        return gActiveController;
+    }
+    prompt_log("hak_alertController building custom vc main=%d\n", [NSThread isMainThread]);
+    __block UIViewController *vc = nil;
+    void (^build)(void) = ^{
+        HakiosPromptViewController *c = [[HakiosPromptViewController alloc] init];
+        c.promptTitle = gAlertTitle;
+        c.promptMessage = gAlertMessage;
+        c.okLabel = gAlertOk;
+        c.cancelLabel = gAlertCancel;
+        c.onDone = ^(NSString *response) {
+            (void)response;
+            dismiss_prompt_item(self);
+        };
+        gActiveController = c;
+        vc = c;
+    };
+    if ([NSThread isMainThread]) build();
+    else dispatch_sync(dispatch_get_main_queue(), build);
+    prompt_log("custom vc created %d\n", vc != nil);
+    return vc;
 }
 
 static Class get_alert_item_class(void) {
@@ -122,6 +224,7 @@ static void present_prompt(NSString *title, NSString *message, NSString *okLabel
     dispatch_async(dispatch_get_main_queue(), ^{
         if (gShowing) return;
         gShowing = YES;
+        gActiveController = nil;
         gAlertTitle = title;
         gAlertMessage = message;
         gAlertOk = okLabel;
@@ -133,7 +236,7 @@ static void present_prompt(NSString *title, NSString *message, NSString *okLabel
         } @catch (NSException *e) {
             prompt_log("controller exception %s\n", e.reason.UTF8String ?: "");
         }
-        prompt_log("present alert item class=%d controller=%d\n", itemCls != Nil, ctl != nil);
+        prompt_log("present custom alert item class=%d controller=%d\n", itemCls != Nil, ctl != nil);
         if (!itemCls || !ctl) {
             gShowing = NO;
             return;
@@ -181,10 +284,6 @@ static void *prompt_thread(void *arg) {
 
 __attribute__((constructor)) static void prompt_init(void) {
     prompt_log("prompt init pid=%d\n", getpid());
-    dispatch_async(dispatch_get_main_queue(), ^{
-        dump_class_methods("SBAlertItem");
-        dump_class_methods("SBAlertItemsController");
-    });
     pthread_t th;
     pthread_create(&th, NULL, prompt_thread, NULL);
 }
