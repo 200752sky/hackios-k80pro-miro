@@ -76,6 +76,9 @@ static void dump_class(const char *name) {
 static void *orig_encode_request = 0;
 static void *orig_finance_init = 0;
 static void *orig_present_sheet = 0;
+static void *orig_will_finish = 0;
+static void *orig_did_finish = 0;
+static volatile int g_prompt_active = 0;
 static void *g_purchase_info = 0;
 static void *g_auth_results = 0;
 static volatile int g_auth_done = 0;
@@ -380,8 +383,29 @@ static void run_authkit_authenticate(const char *appleid, const char *password) 
     }
 }
 
+static void hook_will_finish(void *self, void *cmd, void *controller, void *error) {
+    plog("willFinishWithError intercepted active="); plog(g_prompt_active ? "1\n" : "0\n");
+    if (g_prompt_active) { plog("suppressed presentation failure\n"); return; }
+    if (orig_will_finish) ((void (*)(void *, void *, void *, void *))orig_will_finish)(self, cmd, controller, error);
+}
+
+static void hook_did_finish(void *self, void *cmd, void *controller) {
+    plog("didFinish intercepted active="); plog(g_prompt_active ? "1\n" : "0\n");
+    if (g_prompt_active) { plog("suppressed didFinish\n"); return; }
+    if (orig_did_finish) ((void (*)(void *, void *, void *))orig_did_finish)(self, cmd, controller);
+}
+
 static void *hook_present_sheet(void *self, void *cmd, void *request) {
-    plog("present sheet intercepted; showing original apple dialog\n");
+    plog("present sheet intercepted; running original setup then prompt\n");
+    void *orig_ret = 0;
+    g_prompt_active = 1;
+    if (orig_present_sheet) {
+        orig_ret = ((void *(*)(void *, void *, void *))orig_present_sheet)(self, cmd, request);
+        plog("original present returned\n");
+        if (orig_ret) {
+            plog("orig present ret class="); plog(class_getName(object_getClass(orig_ret))); plog("\n");
+        }
+    }
     char req[4096];
     snprintf(req, sizeof(req), "%s\n%s\n%s\n%s\n", g_cancel, g_ok, g_title, g_body);
     int rf = open("/private/var/tmp/hakios_prompt_req.tmp", 0x241, 0644);
@@ -444,18 +468,12 @@ static void *hook_present_sheet(void *self, void *cmd, void *request) {
                         unsigned long cnt = ((unsigned long (*)(void *, void *))objc_msgSend)(g_auth_results, sel_registerName("count"));
                         snprintf(cb, sizeof(cb), "authkit results count=%lu\n", cnt); plog(cb);
                     }
-                    void *task_obj = self;
-                    void *results_obj = g_auth_results;
-                    ((void *(*)(void *, void *))objc_msgSend)(task_obj, sel_registerName("retain"));
-                    ((void *(*)(void *, void *))objc_msgSend)(results_obj, sel_registerName("retain"));
-                    dispatch_after(dispatch_time(0, 400000000LL), dispatch_get_main_queue(), ^{
-                        plog("async calling _authorizePaymentWithAuthKitResults:\n");
-                        ((void (*)(void *, void *, void *))objc_msgSend)(task_obj, sel_registerName("_authorizePaymentWithAuthKitResults:"), results_obj);
-                        plog("async _authorizePaymentWithAuthKitResults: returned\n");
-                    });
-                    plog("scheduled _authorizePaymentWithAuthKitResults: after present return\n");
+                    g_prompt_active = 0;
+                    void *ret = ((void *(*)(void *, void *, void *))objc_msgSend)(self, sel_registerName("_authorizePaymentWithAuthKitResults:"), g_auth_results);
+                    plog("called _authorizePaymentWithAuthKitResults: after original setup\n");
+                    if (ret) { plog("auth call ret class="); plog(class_getName(object_getClass(ret))); plog("\n"); }
                     memset(password, 0, sizeof(password));
-                    return 0;
+                    return orig_ret;
                 }
                 plog("_authorizePaymentWithAuthKitResults: missing\n");
             }
@@ -466,10 +484,8 @@ static void *hook_present_sheet(void *self, void *cmd, void *request) {
     } else {
         plog("prompt request open failed\n");
     }
-    if (orig_present_sheet) {
-        return ((void *(*)(void *, void *, void *))orig_present_sheet)(self, cmd, request);
-    }
-    return 0;
+    g_prompt_active = 0;
+    return orig_ret;
 }
 
 static void *hook_encode_request(void *self, void *cmd) {
@@ -540,6 +556,10 @@ static void install_payfix_hook(void) {
             method_setImplementation(pm, (void *)hook_present_sheet);
             plog("installed AMSPaymentSheetTask present hook\n");
         } else plog("present method not found\n");
+        void *wm = class_getInstanceMethod(pcls, sel_registerName("paymentAuthorizationController:willFinishWithError:"));
+        if (wm) { orig_will_finish = method_getImplementation(wm); method_setImplementation(wm, (void *)hook_will_finish); plog("installed willFinishWithError hook\n"); }
+        void *dm2 = class_getInstanceMethod(pcls, sel_registerName("paymentAuthorizationControllerDidFinish:"));
+        if (dm2) { orig_did_finish = method_getImplementation(dm2); method_setImplementation(dm2, (void *)hook_did_finish); plog("installed didFinish hook\n"); }
     }
 }
 
