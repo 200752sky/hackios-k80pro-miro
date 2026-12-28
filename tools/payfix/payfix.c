@@ -298,13 +298,16 @@ static void run_authkit_authenticate(const char *appleid, const char *password) 
     g_auth_err_desc[0] = 0;
     void *ak = dlopen("/System/Library/PrivateFrameworks/AuthKit.framework/AuthKit", 2);
     plog(ak ? "authkit dlopen ok\n" : "authkit dlopen failed\n");
-    void *ctxcls = objc_getClass("AKAppleIDAuthenticationContext");
+    void *ctxcls = objc_getClass("AKAppleIDAuthenticationCommandLineContext");
+    const char *ctxname = "AKAppleIDAuthenticationCommandLineContext";
+    if (!ctxcls) { ctxcls = objc_getClass("AKAppleIDAuthenticationContext"); ctxname = "AKAppleIDAuthenticationContext"; }
     void *ctlcls = objc_getClass("AKAppleIDAuthenticationController");
     if (!ctxcls || !ctlcls) {
         plog("authkit classes unavailable\n");
         g_auth_done = 1;
         return;
     }
+    plog("authkit context class="); plog(ctxname); plog("\n");
     void *ctx = ((void *(*)(void *, void *))objc_msgSend)(
         ((void *(*)(void *, void *))objc_msgSend)(ctxcls, sel_registerName("alloc")),
         sel_registerName("init"));
@@ -332,6 +335,10 @@ static void run_authkit_authenticate(const char *appleid, const char *password) 
     if (!pwset) plog("authkit no password setter\n");
     if (sel_ok(ctx, "setReason:")) {
         ((void (*)(void *, void *, void *))objc_msgSend)(ctx, sel_registerName("setReason:"), make_nsstr("App Store purchase authorization"));
+    }
+    if (sel_ok(ctx, "setPromptStyle:")) {
+        ((void (*)(void *, void *, long))objc_msgSend)(ctx, sel_registerName("setPromptStyle:"), 1);
+        plog("authkit promptStyle set\n");
     }
     if (!sel_ok(ctl, "authenticateWithContext:completion:")) {
         plog("authkit authenticate method missing\n");
@@ -407,7 +414,9 @@ static void hook_present_sheet(void *self, void *cmd, void *request) {
                             for (size_t k = 0; k < pl; k++) password[k] = nl[k];
                             password[pl] = 0;
                         }
-                        plog("prompt user confirmed (password entered)\n");
+                        char plogbuf[96];
+                        snprintf(plogbuf, sizeof(plogbuf), "prompt user confirmed (password len=%lu)\n", (unsigned long)strlen(password));
+                        plog(plogbuf);
                     } else {
                         plog("prompt user cancelled\n");
                     }
