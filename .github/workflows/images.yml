@@ -66,15 +66,16 @@ jobs:
 
       - name: Fetch device firmware inputs (private release asset)
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.INPUTS_TOKEN || github.token }}
+          INPUTS_REPO: ${{ secrets.INPUTS_REPO || github.repository }}
         run: |
           mkdir -p inputs
-          gh release download inputs-v1 --repo "$GITHUB_REPOSITORY" \
+          gh release download inputs-v1 --repo "$INPUTS_REPO" \
             --pattern miro-firmware-inputs.tar.gz -O inputs/miro-firmware-inputs.tar.gz
           # Built by .github/workflows/air.yml from the K90 tip userland a8aad6d (Mesa 26.2.5).
-          gh release download inputs-v1 --repo "$GITHUB_REPOSITORY" \
+          gh release download inputs-v1 --repo "$INPUTS_REPO" \
             --pattern libannibaleair-k90tip-20261224.dylib -O inputs/libannibaleair.dylib
-          gh release download inputs-v1 --repo "$GITHUB_REPOSITORY" \
+          gh release download inputs-v1 --repo "$INPUTS_REPO" \
             --pattern bluetool -O inputs/bluetool
           tar xzf inputs/miro-firmware-inputs.tar.gz -C inputs
           mkdir -p inputs/firmware/miro-src
@@ -173,9 +174,10 @@ jobs:
 
       - name: Install TrollStore and enable application diagnostics
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.INPUTS_TOKEN || github.token }}
+          INPUTS_REPO: ${{ secrets.INPUTS_REPO || github.repository }}
         run: |
-          gh release download inputs-v1 --repo "$GITHUB_REPOSITORY" \
+          gh release download inputs-v1 --repo "$INPUTS_REPO" \
             --pattern trollstore-root.tar.gz -O inputs/trollstore-root.tar.gz
           tar xzf inputs/trollstore-root.tar.gz -C hackios-xnu-userland/userland/root
           ls -l hackios-xnu-userland/userland/root/bin/trollstorehelper \
