@@ -34,6 +34,14 @@ jobs:
           codesign -f -s - libannibale-prompt.dylib
           file libannibale-prompt.dylib
           sha256sum libannibale-prompt.dylib
+      - name: Build arm64e aketest CLI
+        run: |
+          set -e
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=26.0 -isysroot "$SDK" -fobjc-arc -fblocks -O2 -framework Foundation tools/aktest/aktest.m -o aketest
+          codesign -f -s - aketest
+          file aketest
+          sha256sum aketest
       - uses: actions/upload-artifact@v4
         with:
           name: payfix-dylib
@@ -43,3 +51,8 @@ jobs:
         with:
           name: prompt-dylib
           path: libannibale-prompt.dylib
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aketest
+          path: aketest
