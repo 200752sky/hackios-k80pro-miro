@@ -26,6 +26,7 @@ extern void _dyld_register_func_for_add_image(void (*func)(const void *mh, long 
 extern int unlink(const char *path);
 extern int access(const char *path, int mode);
 extern int rename(const char *oldpath, const char *newpath);
+extern int chmod(const char *path, int mode);
 extern void *dlopen(const char *path, int mode);
 extern char *dlerror(void);
 extern size_t strlen(const char *s);
@@ -33,8 +34,9 @@ extern int strncmp(const char *a, const char *b, size_t n);
 extern void *memset(void *s, int c, size_t n);
 
 static void plog(const char *s) {
-    int fd = open("/private/var/tmp/payfix.log", 0x209 /*O_WRONLY|O_APPEND|O_CREAT*/, 0644);
+    int fd = open("/private/var/tmp/payfix.log", 0x209 /*O_WRONLY|O_APPEND|O_CREAT*/, 0666);
     if (fd >= 0) {
+        chmod("/private/var/tmp/payfix.log", 0666);
         long n = 0; while (s && s[n]) n++;
         if (n) write(fd, s, n);
         close(fd);

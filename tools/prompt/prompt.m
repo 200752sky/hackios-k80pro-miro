@@ -77,6 +77,7 @@ static void dismiss_prompt_item(id item) {
 
 static UIAlertController *hak_alertController(id self, SEL _cmd) {
     (void)_cmd;
+    if (gActiveAlert) { prompt_log("hak_alertController returning cached alert\n"); return gActiveAlert; }
     prompt_log("hak_alertController called\n");
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:gAlertTitle
         message:gAlertMessage preferredStyle:UIAlertControllerStyleAlert];
