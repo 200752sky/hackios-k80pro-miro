@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
+#import <Accounts/Accounts.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <unistd.h>
@@ -41,6 +42,22 @@ int main(int argc, char **argv) {
         NSString *pw = [NSString stringWithContentsOfFile:@"/private/var/tmp/akpw" encoding:NSUTF8StringEncoding error:nil];
         user = [user stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         pw = [pw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (!user.length) {
+            @try {
+                ACAccountStore *store = [[ACAccountStore alloc] init];
+                NSArray *types = @[@"com.apple.account.AppleAccount", @"com.apple.account.iTunesStore"];
+                for (NSString *tid in types) {
+                    ACAccountType *type = [store accountTypeWithAccountTypeIdentifier:tid];
+                    NSArray *accts = [store accountsWithAccountType:type];
+                    lg("account type %s count=%lu\n", tid.UTF8String, (unsigned long)accts.count);
+                    for (ACAccount *a in accts) {
+                        if (!user.length && a.username.length) user = a.username;
+                    }
+                }
+            } @catch (NSException *e) {
+                lg("account lookup exception %s\n", e.reason.UTF8String ?: "");
+            }
+        }
         lg("user_present=%d pw_present=%d\n", user.length > 0, pw.length > 0);
         if (!dlopen("/System/Library/PrivateFrameworks/AuthKit.framework/AuthKit", RTLD_NOW)) {
             lg("dlopen failed: %s\n", dlerror());

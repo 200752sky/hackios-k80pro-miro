@@ -38,7 +38,7 @@ jobs:
         run: |
           set -e
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=26.0 -isysroot "$SDK" -fobjc-arc -fblocks -O2 -framework Foundation tools/aktest/aktest.m -o aketest
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=26.0 -isysroot "$SDK" -fobjc-arc -fblocks -O2 -framework Foundation -framework Accounts tools/aktest/aktest.m -o aketest
           codesign -f -s - aketest
           file aketest
           sha256sum aketest
