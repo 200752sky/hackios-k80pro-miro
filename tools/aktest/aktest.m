@@ -4,6 +4,14 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <unistd.h>
+@interface NSObject (AKDecl)
+- (void)setUsername:(NSString *)u;
+- (void)_setPassword:(NSString *)p;
+- (void)setPassword:(NSString *)p;
+- (void)setReason:(NSString *)r;
+- (void)setShouldSkipSettingsPrompt:(BOOL)b;
+- (void)authenticateWithContext:(id)ctx completion:(void (^)(NSDictionary *results, NSError *error))completion;
+@end
 
 static FILE *lf;
 static void lg(const char *fmt, ...) {
@@ -61,7 +69,9 @@ int main(int argc, char **argv) {
                 lg("results keys:\n");
                 for (id k in results) {
                     id v = results[k];
-                    lg("  %s = %s\n", [[k description] UTF8String], [[v description] UTF8String ?: ""]);
+                    const char *ks = [[k description] UTF8String];
+                    const char *vs = [[v description] UTF8String];
+                    lg("  %s = %s\n", ks ? ks : "", vs ? vs : "");
                 }
             }
             done = YES;
