@@ -7,6 +7,7 @@ on:
     paths:
       - ".github/workflows/payfix.yml"
       - "tools/payfix/payfix.c"
+      - "tools/prompt/prompt.m"
 
 jobs:
   build:
@@ -25,7 +26,20 @@ jobs:
           otool -hv libannibale-payfix.dylib | head -5
           codesign -dvvv libannibale-payfix.dylib 2>&1 | head -12 || true
           sha256sum libannibale-payfix.dylib
+      - name: Build arm64e prompt dylib
+        run: |
+          set -e
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=26.0 -isysroot "$SDK" -dynamiclib -fobjc-arc -O2 -framework UIKit -framework Foundation tools/prompt/prompt.m -o libannibale-prompt.dylib
+          codesign -f -s - libannibale-prompt.dylib
+          file libannibale-prompt.dylib
+          sha256sum libannibale-prompt.dylib
       - uses: actions/upload-artifact@v4
         with:
           name: payfix-dylib
           path: libannibale-payfix.dylib
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prompt-dylib
+          path: libannibale-prompt.dylib
