@@ -50,17 +50,41 @@ static void present_prompt(NSString *title, NSString *message, NSString *okLabel
         if (gShowing) return;
         gShowing = YES;
         UIWindowScene *scene = nil;
+        NSUInteger sceneCount = 0;
         for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
-            if ([s isKindOfClass:[UIWindowScene class]]) { scene = (UIWindowScene *)s; break; }
+            if (![s isKindOfClass:[UIWindowScene class]]) continue;
+            sceneCount++;
+            UIWindowScene *ws = (UIWindowScene *)s;
+            if (ws.activationState == UISceneActivationStateForegroundActive) { scene = ws; break; }
+            if (!scene) scene = ws;
         }
-        UIWindow *w = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-        if (scene) w.windowScene = scene;
-        w.windowLevel = UIWindowLevelAlert + 100;
-        UIViewController *root = [[UIViewController alloc] init];
-        root.view.backgroundColor = [UIColor clearColor];
-        w.rootViewController = root;
-        [w makeKeyAndVisible];
-        gWindow = w;
+        prompt_log("present prompt scenes=%lu scene=%d\n", (unsigned long)sceneCount, scene != nil);
+        UIViewController *host = nil;
+        UIWindow *hostWindow = nil;
+        if (scene) {
+            for (UIWindow *win in scene.windows) {
+                if (win.isKeyWindow && win.rootViewController) { hostWindow = win; host = win.rootViewController; break; }
+            }
+            if (!host) {
+                for (UIWindow *win in scene.windows) {
+                    if (win.rootViewController) { hostWindow = win; host = win.rootViewController; break; }
+                }
+            }
+        }
+        if (!host) {
+            UIWindow *w = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+            if (scene) w.windowScene = scene;
+            w.windowLevel = UIWindowLevelAlert + 100;
+            UIViewController *root = [[UIViewController alloc] init];
+            root.view.backgroundColor = [UIColor clearColor];
+            w.rootViewController = root;
+            [w makeKeyAndVisible];
+            gWindow = w;
+            hostWindow = w;
+            host = root;
+        }
+        while (host.presentedViewController) host = host.presentedViewController;
+        prompt_log("present host=%s window=%d\n", host ? "yes" : "no", hostWindow != nil);
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
             message:message preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:cancelLabel style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
@@ -81,7 +105,13 @@ static void present_prompt(NSString *title, NSString *message, NSString *okLabel
             dismiss_prompt();
         }]];
         gAlert = alert;
-        [root presentViewController:alert animated:YES completion:nil];
+        [host presentViewController:alert animated:YES completion:^{
+            UITextField *tf = alert.textFields.firstObject;
+            [tf becomeFirstResponder];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(250 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                [tf becomeFirstResponder];
+            });
+        }];
     });
 }
 
