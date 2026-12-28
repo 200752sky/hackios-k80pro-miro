@@ -396,16 +396,9 @@ static void hook_did_finish(void *self, void *cmd, void *controller) {
 }
 
 static void *hook_present_sheet(void *self, void *cmd, void *request) {
-    plog("present sheet intercepted; running original setup then prompt\n");
+    plog("present sheet intercepted; showing prompt and returning auth promise\n");
     void *orig_ret = 0;
     g_prompt_active = 1;
-    if (orig_present_sheet) {
-        orig_ret = ((void *(*)(void *, void *, void *))orig_present_sheet)(self, cmd, request);
-        plog("original present returned\n");
-        if (orig_ret) {
-            plog("orig present ret class="); plog(class_getName(object_getClass(orig_ret))); plog("\n");
-        }
-    }
     char req[4096];
     snprintf(req, sizeof(req), "%s\n%s\n%s\n%s\n", g_cancel, g_ok, g_title, g_body);
     int rf = open("/private/var/tmp/hakios_prompt_req.tmp", 0x241, 0644);
@@ -470,10 +463,10 @@ static void *hook_present_sheet(void *self, void *cmd, void *request) {
                     }
                     g_prompt_active = 0;
                     void *ret = ((void *(*)(void *, void *, void *))objc_msgSend)(self, sel_registerName("_authorizePaymentWithAuthKitResults:"), g_auth_results);
-                    plog("called _authorizePaymentWithAuthKitResults: after original setup\n");
+                    plog("called _authorizePaymentWithAuthKitResults: and returning promise\n");
                     if (ret) { plog("auth call ret class="); plog(class_getName(object_getClass(ret))); plog("\n"); }
                     memset(password, 0, sizeof(password));
-                    return orig_ret;
+                    return ret;
                 }
                 plog("_authorizePaymentWithAuthKitResults: missing\n");
             }
