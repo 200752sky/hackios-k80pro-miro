@@ -1,17 +1,30 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
+#import <objc/runtime.h>
 #import <pthread.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
 
+@interface NSObject (SBDynamic)
++ (id)sharedInstance;
+- (void)activateAlertItem:(id)item;
+- (void)activateAlertItem:(id)item animated:(BOOL)animated;
+- (void)deactivateAlertItem:(id)item;
+- (void)dismiss;
+@end
+
 static NSString *const kReqPath = @"/private/var/tmp/hakios_prompt_req";
 static NSString *const kRespPath = @"/private/var/tmp/hakios_prompt_resp";
 static NSString *const kRespTmp = @"/private/var/tmp/hakios_prompt_resp.tmp";
-static UIWindow *gWindow = nil;
-static UIAlertController *gAlert = nil;
 static BOOL gShowing = NO;
+static Class gAlertItemClass = Nil;
+static NSString *gAlertTitle = nil;
+static NSString *gAlertMessage = nil;
+static NSString *gAlertOk = nil;
+static NSString *gAlertCancel = nil;
+static UIAlertController *gActiveAlert = nil;
 
 static void prompt_log(const char *fmt, ...) {
     int fd = open("/private/var/tmp/hakios_prompt.log", 0x209, 0644);
@@ -32,86 +45,114 @@ static void write_response(const char *resp) {
     else prompt_log("prompt response=cancel\n");
 }
 
-static void dismiss_prompt(void) {
-    if (gAlert) {
-        UIAlertController *a = gAlert;
-        gAlert = nil;
-        [a dismissViewControllerAnimated:YES completion:^{
-            if (gWindow) { gWindow.hidden = YES; gWindow = nil; }
-            gShowing = NO;
-        }];
-    } else {
-        gShowing = NO;
+static void dump_class_methods(const char *name) {
+    Class cls = NSClassFromString([NSString stringWithUTF8String:name]);
+    prompt_log("class %s %s\n", name, cls ? "FOUND" : "MISSING");
+    if (!cls) return;
+    unsigned int n = 0;
+    Method *ms = class_copyMethodList(cls, &n);
+    for (unsigned int i = 0; i < n; i++) {
+        const char *s = sel_getName(method_getName(ms[i]));
+        if (s && (strstr(s, "alert") || strstr(s, "Alert") || strstr(s, "dismiss") || strstr(s, "configure"))) {
+            prompt_log("  %s | %s\n", s, method_getTypeEncoding(ms[i]) ? method_getTypeEncoding(ms[i]) : "");
+        }
     }
+    free(ms);
+}
+
+static void dismiss_prompt_item(id item) {
+    @try {
+        id ctl = [(id)NSClassFromString(@"SBAlertItemsController") sharedInstance];
+        if (ctl && [ctl respondsToSelector:NSSelectorFromString(@"deactivateAlertItem:")]) {
+            [ctl deactivateAlertItem:item];
+        } else if (item && [item respondsToSelector:NSSelectorFromString(@"dismiss")]) {
+            [item dismiss];
+        }
+    } @catch (NSException *e) {
+        prompt_log("dismiss exception %s\n", e.reason.UTF8String ?: "");
+    }
+    gActiveAlert = nil;
+    gShowing = NO;
+}
+
+static UIAlertController *hak_alertController(id self, SEL _cmd) {
+    (void)_cmd;
+    prompt_log("hak_alertController called\n");
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:gAlertTitle
+        message:gAlertMessage preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:gAlertCancel style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
+        write_response("cancel");
+        dismiss_prompt_item(self);
+    }]];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.secureTextEntry = YES;
+        tf.placeholder = @"Apple ID 密码";
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        tf.autocorrectionType = UITextAutocorrectionTypeNo;
+        tf.textContentType = UITextContentTypePassword;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:gAlertOk style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSString *pw = alert.textFields.firstObject.text ?: @"";
+        NSString *resp = [@"confirm\n" stringByAppendingString:pw];
+        write_response(resp.UTF8String);
+        dismiss_prompt_item(self);
+    }]];
+    gActiveAlert = alert;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(350 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        UITextField *tf = alert.textFields.firstObject;
+        [tf becomeFirstResponder];
+    });
+    return alert;
+}
+
+static Class get_alert_item_class(void) {
+    if (gAlertItemClass) return gAlertItemClass;
+    Class base = NSClassFromString(@"SBAlertItem");
+    if (!base) { prompt_log("SBAlertItem missing\n"); return Nil; }
+    Class cls = objc_allocateClassPair(base, "HakiosPromptAlertItem", 0);
+    if (!cls) { prompt_log("objc_allocateClassPair failed\n"); return Nil; }
+    class_addMethod(cls, sel_registerName("alertController"), (IMP)hak_alertController, "@@:");
+    objc_registerClassPair(cls);
+    gAlertItemClass = cls;
+    return cls;
 }
 
 static void present_prompt(NSString *title, NSString *message, NSString *okLabel, NSString *cancelLabel) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (gShowing) return;
         gShowing = YES;
-        UIWindowScene *scene = nil;
-        NSUInteger sceneCount = 0;
-        for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
-            if (![s isKindOfClass:[UIWindowScene class]]) continue;
-            sceneCount++;
-            UIWindowScene *ws = (UIWindowScene *)s;
-            if (ws.activationState == UISceneActivationStateForegroundActive) { scene = ws; break; }
-            if (!scene) scene = ws;
+        gAlertTitle = title;
+        gAlertMessage = message;
+        gAlertOk = okLabel;
+        gAlertCancel = cancelLabel;
+        Class itemCls = get_alert_item_class();
+        id ctl = nil;
+        @try {
+            ctl = [(id)NSClassFromString(@"SBAlertItemsController") sharedInstance];
+        } @catch (NSException *e) {
+            prompt_log("controller exception %s\n", e.reason.UTF8String ?: "");
         }
-        prompt_log("present prompt scenes=%lu scene=%d\n", (unsigned long)sceneCount, scene != nil);
-        UIViewController *host = nil;
-        UIWindow *hostWindow = nil;
-        if (scene) {
-            for (UIWindow *win in scene.windows) {
-                if (win.isKeyWindow && win.rootViewController) { hostWindow = win; host = win.rootViewController; break; }
+        prompt_log("present alert item class=%d controller=%d\n", itemCls != Nil, ctl != nil);
+        if (!itemCls || !ctl) {
+            gShowing = NO;
+            return;
+        }
+        id item = [[(id)itemCls alloc] init];
+        @try {
+            if ([ctl respondsToSelector:NSSelectorFromString(@"activateAlertItem:")]) {
+                [ctl activateAlertItem:item];
+                prompt_log("activated via activateAlertItem:\n");
+            } else if ([ctl respondsToSelector:NSSelectorFromString(@"activateAlertItem:animated:")]) {
+                [ctl activateAlertItem:item animated:YES];
+                prompt_log("activated via activateAlertItem:animated:\n");
+            } else {
+                prompt_log("no activate selector on controller\n");
+                gShowing = NO;
             }
-            if (!host) {
-                for (UIWindow *win in scene.windows) {
-                    if (win.rootViewController) { hostWindow = win; host = win.rootViewController; break; }
-                }
-            }
+        } @catch (NSException *e) {
+            prompt_log("activate exception %s\n", e.reason.UTF8String ?: "");
+            gShowing = NO;
         }
-        if (!host) {
-            UIWindow *w = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-            if (scene) w.windowScene = scene;
-            w.windowLevel = UIWindowLevelAlert + 100;
-            UIViewController *root = [[UIViewController alloc] init];
-            root.view.backgroundColor = [UIColor clearColor];
-            w.rootViewController = root;
-            [w makeKeyAndVisible];
-            gWindow = w;
-            hostWindow = w;
-            host = root;
-        }
-        while (host.presentedViewController) host = host.presentedViewController;
-        prompt_log("present host=%s window=%d\n", host ? "yes" : "no", hostWindow != nil);
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
-            message:message preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:cancelLabel style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
-            write_response("cancel");
-            dismiss_prompt();
-        }]];
-        [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-            tf.secureTextEntry = YES;
-            tf.placeholder = @"Apple ID 密码";
-            tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
-            tf.autocorrectionType = UITextAutocorrectionTypeNo;
-            tf.textContentType = UITextContentTypePassword;
-        }];
-        [alert addAction:[UIAlertAction actionWithTitle:okLabel style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            NSString *pw = alert.textFields.firstObject.text ?: @"";
-            NSString *resp = [@"confirm\n" stringByAppendingString:pw];
-            write_response(resp.UTF8String);
-            dismiss_prompt();
-        }]];
-        gAlert = alert;
-        [host presentViewController:alert animated:YES completion:^{
-            UITextField *tf = alert.textFields.firstObject;
-            [tf becomeFirstResponder];
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(250 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-                [tf becomeFirstResponder];
-            });
-        }];
     });
 }
 
@@ -139,6 +180,10 @@ static void *prompt_thread(void *arg) {
 
 __attribute__((constructor)) static void prompt_init(void) {
     prompt_log("prompt init pid=%d\n", getpid());
+    dispatch_async(dispatch_get_main_queue(), ^{
+        dump_class_methods("SBAlertItem");
+        dump_class_methods("SBAlertItemsController");
+    });
     pthread_t th;
     pthread_create(&th, NULL, prompt_thread, NULL);
 }
