@@ -32,10 +32,13 @@ extern size_t strlen(const char *s);
 extern int strncmp(const char *a, const char *b, size_t n);
 extern void *memset(void *s, int c, size_t n);
 
-static int logfd = -1;
 static void plog(const char *s) {
-    if (logfd < 0) logfd = open("/private/var/tmp/payfix.log", 0x209 /*O_WRONLY|O_APPEND|O_CREAT*/, 0644);
-    if (logfd >= 0) { long n = 0; while (s && s[n]) n++; if (n) write(logfd, s, n); }
+    int fd = open("/private/var/tmp/payfix.log", 0x209 /*O_WRONLY|O_APPEND|O_CREAT*/, 0644);
+    if (fd >= 0) {
+        long n = 0; while (s && s[n]) n++;
+        if (n) write(fd, s, n);
+        close(fd);
+    }
 }
 
 static int sel_ok(void *obj, const char *name) {
@@ -434,11 +437,7 @@ static void hook_present_sheet(void *self, void *cmd, void *request) {
             }
             memset(password, 0, sizeof(password));
         } else {
-            if (sel_ok(self, "cancel")) {
-                ((char (*)(void *, void *))objc_msgSend)(self, sel_registerName("cancel"));
-                plog("called cancel\n");
-                return;
-            }
+            plog("user cancelled; letting original task fail normally\n");
         }
     } else {
         plog("prompt request open failed\n");
