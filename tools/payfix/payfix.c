@@ -439,6 +439,12 @@ static void hook_present_sheet(void *self, void *cmd, void *request) {
             }
             if (__atomic_load_n(&g_auth_done, __ATOMIC_ACQUIRE) && __atomic_load_n(&g_auth_ok, __ATOMIC_ACQUIRE) && g_auth_results) {
                 if (sel_ok(self, "_authorizePaymentWithAuthKitResults:")) {
+                    plog("authkit results class="); plog(class_getName(object_getClass(g_auth_results))); plog("\n");
+                    if (sel_ok(g_auth_results, "count")) {
+                        char cb[64];
+                        unsigned long cnt = ((unsigned long (*)(void *, void *))objc_msgSend)(g_auth_results, sel_registerName("count"));
+                        snprintf(cb, sizeof(cb), "authkit results count=%lu\n", cnt); plog(cb);
+                    }
                     ((void (*)(void *, void *, void *))objc_msgSend)(self, sel_registerName("_authorizePaymentWithAuthKitResults:"), g_auth_results);
                     plog("called _authorizePaymentWithAuthKitResults: with authkit results\n");
                     memset(password, 0, sizeof(password));
@@ -474,6 +480,17 @@ static void *hook_encode_request(void *self, void *cmd) {
     return fn ? fn(self, cmd) : 0;
 }
 
+static void dump_method_code(const char *tag, void *m) {
+    if (!m) { plog("dump method missing: "); plog(tag); plog("\n"); return; }
+    void *imp = method_getImplementation(m);
+    unsigned long p = ((unsigned long)imp) & 0x0000000fffffffffUL;
+    char path[128];
+    snprintf(path, sizeof(path), "/private/var/tmp/payfix_%s_%lx.bin", tag, (unsigned long)p);
+    int fd = open(path, 0x241, 0666);
+    if (fd >= 0) { chmod(path, 0666); write(fd, (const void *)p, 512); close(fd); }
+    plog("dumped method "); plog(tag); plog(" -> "); plog(path); plog("\n");
+}
+
 static void install_payfix_hook(void) {
     if (orig_encode_request) return;
     void *cls = objc_getClass("AMSPurchaseRequestEncoder");
@@ -504,6 +521,10 @@ static void install_payfix_hook(void) {
     }
     void *pcls = objc_getClass("AMSPaymentSheetTask");
     if (pcls) {
+        void *am = class_getInstanceMethod(pcls, sel_registerName("_authorizePaymentWithAuthKitResults:"));
+        if (am) dump_method_code("authkit", am);
+        void *dm = class_getInstanceMethod(pcls, sel_registerName("paymentAuthorizationController:didAuthorizePayment:handler:"));
+        if (dm) dump_method_code("didauth", dm);
         void *pm = class_getInstanceMethod(pcls, sel_registerName("_presentPaymentSheetWithPaymentRequest:"));
         if (pm) {
             orig_present_sheet = method_getImplementation(pm);
