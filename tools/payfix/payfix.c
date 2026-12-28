@@ -27,6 +27,10 @@ extern int unlink(const char *path);
 extern int access(const char *path, int mode);
 extern int rename(const char *oldpath, const char *newpath);
 extern int chmod(const char *path, int mode);
+typedef void (^pf_block_t)(void);
+extern void *dispatch_get_main_queue(void);
+extern void dispatch_after(unsigned long long when, void *queue, pf_block_t block);
+extern unsigned long long dispatch_time(unsigned long long when, long long delta);
 extern void *dlopen(const char *path, int mode);
 extern char *dlerror(void);
 extern size_t strlen(const char *s);
@@ -381,7 +385,7 @@ static void run_authkit_authenticate(const char *appleid, const char *password) 
     }
 }
 
-static void hook_present_sheet(void *self, void *cmd, void *request) {
+static void *hook_present_sheet(void *self, void *cmd, void *request) {
     plog("present sheet intercepted; showing original apple dialog\n");
     char req[4096];
     snprintf(req, sizeof(req), "%s\n%s\n%s\n%s\n", g_cancel, g_ok, g_title, g_body);
@@ -445,10 +449,18 @@ static void hook_present_sheet(void *self, void *cmd, void *request) {
                         unsigned long cnt = ((unsigned long (*)(void *, void *))objc_msgSend)(g_auth_results, sel_registerName("count"));
                         snprintf(cb, sizeof(cb), "authkit results count=%lu\n", cnt); plog(cb);
                     }
-                    ((void (*)(void *, void *, void *))objc_msgSend)(self, sel_registerName("_authorizePaymentWithAuthKitResults:"), g_auth_results);
-                    plog("called _authorizePaymentWithAuthKitResults: with authkit results\n");
+                    void *task_obj = self;
+                    void *results_obj = g_auth_results;
+                    ((void *(*)(void *, void *))objc_msgSend)(task_obj, sel_registerName("retain"));
+                    ((void *(*)(void *, void *))objc_msgSend)(results_obj, sel_registerName("retain"));
+                    dispatch_after(dispatch_time(0, 400000000LL), dispatch_get_main_queue(), ^{
+                        plog("async calling _authorizePaymentWithAuthKitResults:\n");
+                        ((void (*)(void *, void *, void *))objc_msgSend)(task_obj, sel_registerName("_authorizePaymentWithAuthKitResults:"), results_obj);
+                        plog("async _authorizePaymentWithAuthKitResults: returned\n");
+                    });
+                    plog("scheduled _authorizePaymentWithAuthKitResults: after present return\n");
                     memset(password, 0, sizeof(password));
-                    return;
+                    return 0;
                 }
                 plog("_authorizePaymentWithAuthKitResults: missing\n");
             }
@@ -460,8 +472,9 @@ static void hook_present_sheet(void *self, void *cmd, void *request) {
         plog("prompt request open failed\n");
     }
     if (orig_present_sheet) {
-        ((void (*)(void *, void *, void *))orig_present_sheet)(self, cmd, request);
+        return ((void *(*)(void *, void *, void *))orig_present_sheet)(self, cmd, request);
     }
+    return 0;
 }
 
 static void *hook_encode_request(void *self, void *cmd) {
@@ -527,6 +540,7 @@ static void install_payfix_hook(void) {
         if (dm) dump_method_code("didauth", dm);
         void *pm = class_getInstanceMethod(pcls, sel_registerName("_presentPaymentSheetWithPaymentRequest:"));
         if (pm) {
+            dump_method_code("present", pm);
             orig_present_sheet = method_getImplementation(pm);
             method_setImplementation(pm, (void *)hook_present_sheet);
             plog("installed AMSPaymentSheetTask present hook\n");
