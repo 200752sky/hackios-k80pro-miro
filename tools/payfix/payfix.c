@@ -117,6 +117,36 @@ static void get_apple_id(char *out, size_t n) {
             }
         }
     }
+    /* Fallback: Accounts framework, appstored holds com.apple.private.accounts.allaccounts */
+    dlopen("/System/Library/Frameworks/Accounts.framework/Accounts", 2);
+    void *storecls = objc_getClass("ACAccountStore");
+    if (storecls) {
+        void *store = ((void *(*)(void *, void *))objc_msgSend)(storecls, sel_registerName("defaultStore"));
+        const char *typeids[] = {"com.apple.account.AppleAccount", "com.apple.account.iTunesStore"};
+        for (int ti = 0; ti < 2 && store; ti++) {
+            void *type = ((void *(*)(void *, void *, void *))objc_msgSend)(store,
+                sel_registerName("accountTypeWithAccountTypeIdentifier:"), make_nsstr(typeids[ti]));
+            if (!type) continue;
+            void *accts = ((void *(*)(void *, void *, void *))objc_msgSend)(store,
+                sel_registerName("accountsWithAccountType:"), type);
+            if (!accts || !sel_ok(accts, "count")) continue;
+            unsigned long cnt = ((unsigned long (*)(void *, void *))objc_msgSend)(accts, sel_registerName("count"));
+            for (unsigned long i = 0; i < cnt && i < 4; i++) {
+                void *acct = ((void *(*)(void *, void *, unsigned long))objc_msgSend)(accts,
+                    sel_registerName("objectAtIndex:"), i);
+                if (!acct) continue;
+                for (int k = 0; k < 5; k++) {
+                    if (sel_ok(acct, names[k])) {
+                        void *v = ((void *(*)(void *, void *))objc_msgSend)(acct, sel_registerName(names[k]));
+                        if (v) {
+                            copy_nsstring_raw(v, out, n);
+                            if (out[0]) return;
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 static int match_at(const char *s, const char *lit) {
