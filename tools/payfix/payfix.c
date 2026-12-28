@@ -19,6 +19,7 @@ extern const char *method_getTypeEncoding(void *m);
 extern void *sel_registerName(const char *name);
 extern void *objc_msgSend(void *self, void *op, ...);
 extern void free(void *p);
+extern char *strstr(const char *haystack, const char *needle);
 
 static int logfd = -1;
 static void plog(const char *s) {
@@ -111,28 +112,64 @@ static void *hook_encode_request(void *self, void *cmd) {
             }
             if (ms) free(ms);
         }
-        if (bp && sel_ok(bp, "UTF8String") && isfree == 1) {
-            const char *bps = ((const char *(*)(void *, void *))objc_msgSend)(bp, sel_registerName("UTF8String"));
-            if (bps) {
-                int has1 = 0, has2 = 0;
-                for (const char *p = bps; *p; p++) {
-                    if (p[0]=='h' && p[1]=='a' && p[2]=='s' && p[3]=='C' && p[4]=='o' && p[5]=='n' && p[6]=='f' && p[7]=='i' && p[8]=='r' && p[9]=='m' && p[10]=='e' && p[11]=='d' && p[12]=='P' && p[13]=='a' && p[14]=='y' && p[15]=='m' && p[16]=='e' && p[17]=='n' && p[18]=='t' && p[19]=='S' && p[20]=='h' && p[21]=='e' && p[22]=='e' && p[23]=='t') has1 = 1;
-                    if (p[0]=='h' && p[1]=='a' && p[2]=='s' && p[3]=='B' && p[4]=='e' && p[5]=='e' && p[6]=='n' && p[7]=='A' && p[8]=='u' && p[9]=='t' && p[10]=='h' && p[11]=='e' && p[12]=='d' && p[13]=='F' && p[14]=='o' && p[15]=='r' && p[16]=='B' && p[17]=='u' && p[18]=='y') has2 = 1;
+        if (bp && isfree == 1) {
+            unsigned long t = time(0);
+            char uuid[80];
+            snprintf(uuid, sizeof(uuid), "%08lx-5d01-4bd6-90aa-%012lx", (t & 0xffffffffUL), ((t * 2654435761UL) & 0xffffffffffffUL));
+            void *nscls = objc_getClass("NSString");
+            void *nstrue = ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, sel_registerName("stringWithUTF8String:"), "true");
+            void *nsuuid = ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, sel_registerName("stringWithUTF8String:"), uuid);
+            void *k1 = ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, sel_registerName("stringWithUTF8String:"), "hasBeenAuthedForBuy");
+            void *k2 = ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, sel_registerName("stringWithUTF8String:"), "hasConfirmedPaymentSheet");
+            void *k3 = ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, sel_registerName("stringWithUTF8String:"), "confirmedPaymentUUID");
+            int added = 0;
+            const char *setters[3] = {"setObject:forKey:", "setObject:forKeyedSubscript:", "setValue:forKey:"};
+            for (int si = 0; si < 3 && !added; si++) {
+                if (sel_ok(bp, setters[si])) {
+                    void *ssel = sel_registerName(setters[si]);
+                    ((void (*)(void *, void *, void *, void *))objc_msgSend)(bp, ssel, nstrue, k1);
+                    ((void (*)(void *, void *, void *, void *))objc_msgSend)(bp, ssel, nstrue, k2);
+                    ((void (*)(void *, void *, void *, void *))objc_msgSend)(bp, ssel, nsuuid, k3);
+                    plog("set auth flags on AMSBuyParams via "); plog(setters[si]); plog("\n");
+                    added = 1;
                 }
-                if (!has1 || !has2) {
+            }
+            if (!added) {
+                const char *bps = 0;
+                if (sel_ok(bp, "URLEncodedString")) {
+                    void *so = ((void *(*)(void *, void *))objc_msgSend)(bp, sel_registerName("URLEncodedString"));
+                    if (so && sel_ok(so, "UTF8String")) bps = ((const char *(*)(void *, void *))objc_msgSend)(so, sel_registerName("UTF8String"));
+                }
+                if (!bps && sel_ok(bp, "stringValue")) {
+                    void *so = ((void *(*)(void *, void *))objc_msgSend)(bp, sel_registerName("stringValue"));
+                    if (so && sel_ok(so, "UTF8String")) bps = ((const char *(*)(void *, void *))objc_msgSend)(so, sel_registerName("UTF8String"));
+                }
+                if (bps) {
                     char nb[4096];
-                    unsigned long t = time(0);
-                    snprintf(nb, sizeof(nb), "%s&hasBeenAuthedForBuy=true&hasConfirmedPaymentSheet=true&confirmedPaymentUUID=%08lx-5d01-4bd6-90aa-%012lx",
-                             bps, (t & 0xffffffffUL), ((t * 2654435761UL) & 0xffffffffffffUL));
-                    void *ns = ((void *(*)(void *, void *, const char *))objc_msgSend)(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), nb);
-                    if (ns && sel_ok(info, "setBuyParams:")) {
-                        ((void (*)(void *, void *, void *))objc_msgSend)(info, sel_registerName("setBuyParams:"), ns);
-                        plog("appended auth flags to buyParams string\n");
+                    snprintf(nb, sizeof(nb), "%s&hasBeenAuthedForBuy=true&hasConfirmedPaymentSheet=true&confirmedPaymentUUID=%s", bps, uuid);
+                    void *ns = ((void *(*)(void *, void *, const char *))objc_msgSend)(nscls, sel_registerName("stringWithUTF8String:"), nb);
+                    void *nbp = 0;
+                    void *bcls = objc_getClass("AMSBuyParams");
+                    if (bcls) nbp = ((void *(*)(void *, void *, void *))objc_msgSend)(bcls, sel_registerName("buyParamsWithString:"), ns);
+                    if (!nbp && bcls) nbp = ((void *(*)(void *, void *, void *))objc_msgSend)(bcls, sel_registerName("buyParamsWithURLEncodedString:"), ns);
+                    if (nbp && sel_ok(info, "setBuyParams:")) {
+                        ((void (*)(void *, void *, void *))objc_msgSend)(info, sel_registerName("setBuyParams:"), nbp);
+                        plog("rebuilt AMSBuyParams with auth flags string\n");
+                        added = 1;
                     } else {
-                        plog("setBuyParams: unavailable\n");
+                        plog("AMSBuyParams rebuild unavailable\n");
                     }
                 } else {
-                    plog("auth flags already present in buyParams\n");
+                    plog("AMSBuyParams has no setters/stringValue\n");
+                }
+            }
+            if (added && sel_ok(bp, "description")) {
+                void *d = ((void *(*)(void *, void *))objc_msgSend)(bp, sel_registerName("description"));
+                if (d && sel_ok(d, "UTF8String")) {
+                    const char *ds = ((const char *(*)(void *, void *))objc_msgSend)(d, sel_registerName("UTF8String"));
+                    snprintf(buf, sizeof(buf), "buyParams after flags hasBeen=%d confirmed=%d\n",
+                             ds && strstr(ds, "hasBeenAuthedForBuy") != 0, ds && strstr(ds, "hasConfirmedPaymentSheet") != 0);
+                    plog(buf);
                 }
             }
         }
@@ -151,6 +188,7 @@ static void *payfix_worker(void *arg) {
     dump_class("AMSPurchaseRequestEncoder");
     dump_class("AMSPaymentSheetTask");
     dump_class("AMSFinancePaymentSheetResponse");
+    dump_class("AMSBuyParams");
     void *cls = objc_getClass("AMSPurchaseRequestEncoder");
     if (cls) {
         void *m = class_getInstanceMethod(cls, sel_registerName("encodeRequest"));
