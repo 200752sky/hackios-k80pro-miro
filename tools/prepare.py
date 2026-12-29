@@ -11,8 +11,8 @@ HERE = Path(__file__).resolve().parents[1]
 PATCH = HERE / "patches-local"
 LATEST = PATCH / "current-20261222"
 K90_TIP = PATCH / "k90-tip-20261228"
-KERNEL = "9f098177568e47f2f0573bf348a23e0a21f2dd04"
-USER = "74b01d9bde7f7349bb874db1c9b8460f1db2bea8"
+KERNEL = "daf2267c416934b8ab435173d9bc92c19331e5e8"
+USER = "5b29b509a979ef0568d2f70d51c73580ba8e8a07"
 
 
 def run(folder, *cmd):
