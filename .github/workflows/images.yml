@@ -47,7 +47,7 @@ jobs:
           fi
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
-          brew install make unifdef sevenzip
+          brew install make unifdef sevenzip go
           mkdir -p "$HOME/bin"
           printf '#!/bin/sh\necho "$(sysctl -n hw.ncpu)"\n' > "$HOME/bin/nproc"
           chmod +x "$HOME/bin/nproc"
