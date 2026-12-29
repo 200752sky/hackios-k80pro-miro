@@ -86,6 +86,7 @@ extern CFDataRef IOHIDEventCreateData(CFAllocatorRef allocator, IOHIDEventRef ev
 extern void IOHIDEventAppendEvent(IOHIDEventRef parent, IOHIDEventRef child, uint32_t options);
 extern void IOHIDEventSetIntegerValue(IOHIDEventRef event, uint32_t field, CFIndex value);
 extern void IOHIDEventSetFloatValue(IOHIDEventRef event, uint32_t field, double value);
+extern IOHIDEventRef IOHIDEventCreate(CFAllocatorRef allocator, uint32_t type, uint64_t timestamp, uint32_t options);
 
 #define HID_CLIENT_SIMPLE               4       /* a client that only sends */
 #define HID_PAGE_DIGITIZER              0x0d
@@ -94,11 +95,13 @@ extern void IOHIDEventSetFloatValue(IOHIDEventRef event, uint32_t field, double 
 #define HID_USAGE_CONSUMER_CONTROL      0x01
 #define HID_PAGE_APPLE_VENDOR           0xff00  /* kHIDPage_AppleVendor */
 #define HID_USAGE_APPLE_ALS             0x0004  /* kHIDUsage_AppleVendor_AmbientLightSensor */
+#define HID_USAGE_APPLE_THERMAL         0x0005  /* Tarc temperature sensor */
 #define HID_USAGE_APPLE_PROXIMITY       0x0008  /* 23G90 backboardd proximity service usage */
 #define HID_USAGE_APPLE_ACCEL           0x0003
 #define HID_USAGE_APPLE_GYRO            0x0009
 #define HID_USAGE_APPLE_MAG             0x000a
 #define HID_EVENT_TYPE_ALS              12      /* kIOHIDEventTypeAmbientLightSensor */
+#define HID_EVENT_TYPE_TEMPERATURE      15      /* kIOHIDEventTypeTemperature */
 #define HID_EVENT_TYPE_PROXIMITY        14      /* kIOHIDEventTypeProximity */
 #define HID_EVENT_TYPE_ACCEL            13
 #define HID_EVENT_TYPE_GYRO             20
@@ -123,6 +126,7 @@ extern void IOHIDEventSetFloatValue(IOHIDEventRef event, uint32_t field, double 
 #define FIELD_ALS_RAW_CH1               0xc0002
 #define FIELD_ALS_BRIGHTNESS_CHANGED    0xc0005
 #define FIELD_ALS_ILLUMINANCE           0xc000b
+#define FIELD_TEMPERATURE_LEVEL         0x000f0000u
 #define PROXIMITY_MASK_NEAR             0x440
 
 #define ANNIBALE_SENSORS_DEVICE          "/dev/annibale-sensors"
@@ -264,6 +268,8 @@ static bool cached_orientation_valid;
 static uint64_t last_orientation_dispatch_us;
 static IOHIDEventRef create_motion_event_from_sample(uint32_t type, const struct annibale_motion_snapshot_v2 *sample);
 static IOHIDEventRef create_orientation_event(int orientation, uint64_t ts);
+static IOHIDEventRef thermal_copy_event(IOHIDServiceClientRef service, uint32_t type);
+static bool thermal_set_report_interval(IOHIDServiceClientRef service, CFTypeRef value);
 extern IOHIDEventRef input26_mag_copy_event(uint32_t type);
 extern void input26_mag_start(IOHIDEventSystemClientRef client);
 extern void input26_mag_poll(void);
@@ -424,6 +430,9 @@ service_copy_event(__unused void *target, void *refcon, __unused IOHIDServiceCli
 	if (type == HID_EVENT_TYPE_MAG) {
 		return input26_mag_copy_event(type);
 	}
+	if (type == HID_EVENT_TYPE_TEMPERATURE) {
+		return thermal_copy_event(service, type);
+	}
 	pthread_mutex_lock(&environment_lock);
 	struct annibale_environment_snapshot_v1 env = cached_environment;
 	pthread_mutex_unlock(&environment_lock);
@@ -445,6 +454,12 @@ service_set_property(__unused void *target, void *refcon, __unused IOHIDServiceC
     CFTypeRef value)
 {
     struct service *srv = (struct service *)refcon;
+    if (key && srv && srv->sensor_event_type == HID_EVENT_TYPE_TEMPERATURE &&
+        CFEqual(key, CFSTR("ReportInterval"))) {
+        if (!thermal_set_report_interval(service, value)) {
+            return false;
+        }
+    }
     if (key && value && srv) {
         service_store_property(srv, key, value);
     }
@@ -726,6 +741,8 @@ make_service_ext(IOHIDEventSystemClientRef client, const char *product, int page
         made->sensor_event_type = HID_EVENT_TYPE_GYRO;
     } else if (page == HID_PAGE_APPLE_VENDOR && usage == HID_USAGE_APPLE_MAG) {
         made->sensor_event_type = HID_EVENT_TYPE_MAG;
+    } else if (page == HID_PAGE_APPLE_VENDOR && usage == HID_USAGE_APPLE_THERMAL) {
+        made->sensor_event_type = HID_EVENT_TYPE_TEMPERATURE;
     } else if (page == HID_PAGE_SENSOR && usage == HID_USAGE_DEVICE_ORIENTATION) {
         made->sensor_event_type = HID_EVENT_TYPE_ORIENTATION;
     }
@@ -1582,6 +1599,7 @@ input_run(void)
     }
     start_motion_services(client, prox_service);
     if (mag_enabled) input26_mag_start(client);
+    start_thermal_service(client);
     start_sensor_reader(client, prox_service, mag_enabled);
     screen = make_service(client, "Annibale touch screen", HID_PAGE_DIGITIZER, HID_USAGE_TOUCH_SCREEN, true);
     if (!screen) {
