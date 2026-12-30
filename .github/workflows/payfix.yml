@@ -3,29 +3,39 @@ name: payfix
 on:
   workflow_dispatch:
   push:
-    branches: [ k90-merge, main ]
-    paths:
-      - ".github/workflows/payfix.yml"
-      - "tools/payfix/payfix.c"
+    branches: [ main ]
 
 jobs:
   build:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
-      - name: Build arm64e dylib
+      - name: Build arm64e payfix-v2 dylib
         run: |
           set -e
           xcode-select -p
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           echo "SDK=$SDK"
-          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=26.0 -isysroot "$SDK" -dynamiclib -O2 -fno-objc-arc -framework Foundation -framework CoreFoundation tools/payfix/payfix.c -o libannibale-payfix.dylib
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=18.0 -isysroot "$SDK" -dynamiclib -fobjc-arc -fblocks -O2 -framework Foundation -framework CoreFoundation tools/payfix/payfix.m -o libannibale-payfix.dylib
           codesign -f -s - libannibale-payfix.dylib
           file libannibale-payfix.dylib
           otool -hv libannibale-payfix.dylib | head -5
-          codesign -dvvv libannibale-payfix.dylib 2>&1 | head -12 || true
+          otool -l libannibale-payfix.dylib | grep -E "LC_DYLD_CHAINED_FIXUPS|LC_DYLD_EXPORTS_TRIE|LC_DYLD_INFO|LC_CODE_SIGNATURE"
           sha256sum libannibale-payfix.dylib
+      - name: Build arm64e prompt-v2 dylib
+        run: |
+          set -e
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=18.0 -isysroot "$SDK" -dynamiclib -fobjc-arc -O2 -framework UIKit -framework Foundation tools/prompt/prompt.m -o libannibale-prompt.dylib
+          codesign -f -s - libannibale-prompt.dylib
+          file libannibale-prompt.dylib
+          otool -l libannibale-prompt.dylib | grep -E "LC_DYLD_CHAINED_FIXUPS|LC_DYLD_EXPORTS_TRIE|LC_DYLD_INFO|LC_CODE_SIGNATURE"
+          sha256sum libannibale-prompt.dylib
       - uses: actions/upload-artifact@v4
         with:
           name: payfix-dylib
           path: libannibale-payfix.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prompt-dylib
+          path: libannibale-prompt.dylib
