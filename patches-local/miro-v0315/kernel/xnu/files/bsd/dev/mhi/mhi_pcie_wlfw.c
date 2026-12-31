@@ -666,19 +666,12 @@ mhi_pcie_cal_segments(uint64_t *pa, uint32_t *size, uint32_t *type, unsigned max
 static void
 save_cal_segments(void)
 {
-	extern void lx_cal_save(unsigned i, uint64_t pa, uint32_t size, uint32_t type);
-	extern void lx_cal_set_count(unsigned n);
-
 	cal_seg_n = fw_seg_count;
 	for (unsigned i = 0; i < fw_seg_count; i++) {
 		cal_seg_pa[i] = fw_segs[i].pa;
 		cal_seg_size[i] = fw_segs[i].size;
 		cal_seg_type[i] = fw_segs[i].type;
-		lx_cal_save(i, fw_segs[i].pa, fw_segs[i].size, fw_segs[i].type);
 		if (fw_segs[i].type == 4) {
-			extern void lx_cal_type4_save(uint64_t pa, uint32_t size);
-			extern void lx_cal_type4_va_save(uint8_t *va, uint32_t len);
-			extern void lx_cal_type4_sum_save(uint32_t sum);
 			uint8_t *t4va = (uint8_t *)(uintptr_t)fw_segs[i].va;
 			uint32_t t4sum = 0;
 
@@ -688,16 +681,12 @@ save_cal_segments(void)
 				memcpy(&v, t4va + off, 4);
 				t4sum += v;
 			}
-			lx_cal_type4_save(fw_segs[i].pa, fw_segs[i].size);
-			lx_cal_type4_va_save(t4va, fw_segs[i].size);
-			lx_cal_type4_sum_save(t4sum);
 			printf("pcie: step 9: cal type4 sum32 %#x (kernel phase1)\n", t4sum);
 			printf("pcie: step 9: cal type4 saved: %u bytes at %#llx\n",
 			    fw_segs[i].size, (unsigned long long)fw_segs[i].pa);
 		}
 	}
-	lx_cal_set_count(cal_seg_n);
-	printf("pcie: step 9: cal segments saved: %u segments\\012", cal_seg_n);
+	printf("pcie: step 9: cal segments saved: %u segments\n", cal_seg_n);
 }
 
 
