@@ -74,8 +74,8 @@ static uint32_t flip;
  *    and fts_debug=1 logs the reason.
  * fts_filter=0 restores the direct mapping (old behaviour) for an A/B.
  */
-static uint32_t fts_filter = 1, fts_confirm = 1, fts_release_confirm = 1;
-static uint32_t fts_min_nodes = 2, fts_min_weight = 300, fts_jump_px = 600, fts_debug = 0;
+static uint32_t fts_filter = 1, fts_confirm = 2, fts_release_confirm = 2;
+static uint32_t fts_min_nodes = 2, fts_min_weight = 400, fts_jump_px = 600, fts_debug = 0;
 /* Peak thresholds: a fast-moving finger spreads and weakens its blob; the stock miro
  * algorithm uses mc_peak_thd=220 / noise 100.  Runtime-tunable from cmdline for testing. */
 static uint32_t fts_delta = 280, fts_floor = 140, fts_vel_div = 4;
@@ -177,12 +177,12 @@ fts_probe(bool verbose)
 		return false;
 	}
 	/* After reset, FT3683 takes ~250-350 ms to populate its first 720-node capacitance frame.
-	 * Wait up to 500 ms and require 2 consecutive 0-error full frames to validate SPI signal integrity. */
+	 * Wait up to 600 ms and require 5 consecutive 0-error full frames to validate SPI signal integrity. */
 	uint32_t bad = FTS_NODES + 1u, ok_streak = 0;
-	for (int tries = 0; tries < 22; tries++) {
+	for (int tries = 0; tries < 25; tries++) {
 		bad = fts_probe_map_bad();
 		if (bad == 0) {
-			if (++ok_streak >= 2u) {
+			if (++ok_streak >= 5u) {
 				break;
 			}
 		} else {
@@ -192,10 +192,10 @@ fts_probe(bool verbose)
 	}
 	if (verbose) {
 		printf("fts: boot ROM id %02x %02x, chip id %02x (map %s, bad=%u, s0=%02x%02x s1=%02x%02x)\n",
-		    rom[0], rom[1], chip, ok_streak >= 2u ? "ok" : "bad", bad,
+		    rom[0], rom[1], chip, ok_streak >= 5u ? "ok" : "bad", bad,
 		    fts_map[64], fts_map[65], fts_map[66], fts_map[67]);
 	}
-	return ok_streak >= 2u;
+	return ok_streak >= 5u;
 }
 
 static uint32_t
@@ -689,11 +689,11 @@ bring_up(void)
 		if (touch_steps < 5) {
 			return false;
 		}
-		uint32_t spi_hz = 50000000u;
+		uint32_t spi_hz = 25000000u;
 
 		PE_parse_boot_argn("touch_spi_hz", &spi_hz, sizeof(spi_hz));
 		if (spi_hz < 100000u || spi_hz > 50000000u) {
-			spi_hz = 50000000u;
+			spi_hz = 25000000u;
 		}
 		if (use_gpi) {
 			const char *gpi_err = gpi_spi_init(spi_hz);
@@ -781,8 +781,8 @@ int_latch_on(void)
 	    rd(GPIO_INTR_CFG(PIN_INT)));
 }
 
-#define FTS_ACTIVE_POLL_US      2000u   /* active tier: 500 Hz on GPI/GSI DMA */
-#define FTS_IDLE_POLL_US        8000u   /* idle tier */
+#define FTS_ACTIVE_POLL_US      4000u   /* active tier: 250 Hz while finger is down */
+#define FTS_IDLE_POLL_US        10000u  /* idle tier: 100 Hz while no finger is touching */
 #define FTS_IDLE_HOLD_US        200000u
 #define FTS_FALLBACK_US         16000u
 
@@ -854,6 +854,15 @@ fts_any_contact_down(void)
 	return false;
 }
 
+static bool
+fts_any_contact_active(void)
+{
+	for (uint32_t i = 0; i < FTS_MAX_CONTACTS; i++) {
+		if (fts_contacts[i].down || fts_contacts[i].candidate) return true;
+	}
+	return false;
+}
+
 static void
 fts_thread(__unused void *parameter, __unused wait_result_t result)
 {
@@ -917,8 +926,8 @@ fts_thread(__unused void *parameter, __unused wait_result_t result)
 			wr(GPIO_INTR_STATUS(PIN_INT), 0);
 			waiting = true;
 		}
-		bool active_now = fts_any_contact_down() || sched.in_active;
-		if (waiting || active_now || looked - last_poll_us >= FTS_FALLBACK_US) {
+		bool active_now = fts_any_contact_active() || sched.in_active;
+		if (active_now || looked - last_poll_us >= sched.idle_us) {
 			chip_poll();
 			read_at = micros_now();
 			last_poll_us = read_at;
@@ -937,9 +946,9 @@ fts_thread(__unused void *parameter, __unused wait_result_t result)
 			    gpio_get(PIN_INT) ? "high" : "low", reads ? reading / reads : 0,
 			    sched.active_us, sched.idle_us);
 		}
-		bool down_now = fts_any_contact_down();
-		uint32_t next_sleep = fts_poll_next_sleep_us(&sched, looked, read_at, waiting, down_now);
-		if (down_now && read_at - looked >= sched.active_us) {
+		bool touch_active = fts_any_contact_active();
+		uint32_t next_sleep = fts_poll_next_sleep_us(&sched, looked, read_at, false, touch_active);
+		if (fts_any_contact_down() && read_at - looked >= sched.active_us) {
 			next_sleep = 200u;
 		}
 		sleep_us(next_sleep);

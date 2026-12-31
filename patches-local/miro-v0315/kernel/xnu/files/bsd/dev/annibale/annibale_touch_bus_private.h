@@ -1002,11 +1002,14 @@ gpi_spi_transfer(const uint8_t *tx, uint8_t *rx, uint32_t length)
 	wr(GPI_CH_DB(GPI_CH_TX), (uint32_t)(gpi_tx_ring_pa + gpi_tx_wp));
 
 	bool got_tx = false, got_rx = false, had_err = false;
-	uint64_t deadline, tx_done_at = 0, spin_until;
-	uint64_t now = mach_absolute_time();
+	uint64_t deadline, tx_done_at = 0;
+	uint64_t now;
 
 	clock_interval_to_deadline(50, NSEC_PER_MSEC, &deadline);
-	clock_interval_to_deadline(2, NSEC_PER_MSEC, &spin_until);
+	/* Let DMA run without burning CPU: a full 1511-byte frame at 25 MHz takes ~485 us. */
+	if (length > 64u) {
+		sleep_us(250);
+	}
 
 	while ((now = mach_absolute_time()) < deadline) {
 		uint32_t hw_rp_lo = rd(GPI_EV_CTX + 0x10);
@@ -1050,9 +1053,7 @@ gpi_spi_transfer(const uint8_t *tx, uint8_t *rx, uint32_t length)
 		if (got_tx && tx_done_at != 0 && now >= tx_done_at) {
 			break;
 		}
-		if (now >= spin_until) {
-			sleep_us(50);
-		}
+		sleep_us(40);
 	}
 
 	if (!got_tx || had_err) {
