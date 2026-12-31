@@ -78,7 +78,7 @@ static uint32_t fts_delta = 400, fts_floor = 200, fts_vel_div = 2;
  * position and a smoothed velocity (Q8, pixels per frame): at rest the position is damped by
  * 1/fts_smooth; as speed approaches fts_fast_px (pixels per frame) the damping fades to 1 so
  * a fast swipe follows the finger without building lag or jumping. */
-static uint32_t fts_smooth = 8, fts_fast_px = 8;
+static uint32_t fts_smooth = 3, fts_fast_px = 4;
 static uint32_t fts_idle_frames;
 static uint32_t fts_rejected;
 
@@ -309,16 +309,6 @@ fts_start_down(uint32_t id, const struct fts_peak *p)
 	seen.touches++;
 	seen.last_x = p->x; seen.last_y = p->y;
 	if (fts_debug) printf("fts: slot %u down at %u,%u (nodes %u weight %u)\n", id, p->x, p->y, p->nodes, p->weight);
-	static uint32_t hdr_dumped;
-	if (hdr_dumped < 3u) {
-		hdr_dumped++;
-		printf("fts: touch hdr#%u (x=%u y=%u): %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x | %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x\n",
-		    hdr_dumped, p->x, p->y,
-		    fts_map[0], fts_map[1], fts_map[2], fts_map[3], fts_map[4], fts_map[5], fts_map[6], fts_map[7],
-		    fts_map[8], fts_map[9], fts_map[10], fts_map[11], fts_map[12], fts_map[13], fts_map[14], fts_map[15],
-		    fts_map[16], fts_map[17], fts_map[18], fts_map[19], fts_map[20], fts_map[21], fts_map[22], fts_map[23],
-		    fts_map[24], fts_map[25], fts_map[26], fts_map[27], fts_map[28], fts_map[29], fts_map[30], fts_map[31]);
-	}
 }
 
 static void
@@ -612,8 +602,9 @@ bring_up(void)
 	}
 	printf("fts: enabling SPI clocks\n");
 	if (clocks_on()) {
-		printf("fts: serial engine: firmware %#x, interface %#x, parameters %#x\n", rd(GENI_FW_REVISION_RO),
-		    rd(GENI_IF_DISABLE_RO), rd(SE_HW_PARAM_0));
+		printf("fts: serial engine: firmware %#x, interface %#x, parameters %#x, param1 %#x, dma_en %#x\n",
+		    rd(GENI_FW_REVISION_RO), rd(GENI_IF_DISABLE_RO), rd(SE_HW_PARAM_0),
+		    rd(se + 0xe28), rd(GENI_DMA_MODE_EN));
 		if (touch_steps < 5) {
 			return false;
 		}
@@ -830,7 +821,12 @@ fts_thread(__unused void *parameter, __unused wait_result_t result)
 			    gpio_get(PIN_INT) ? "high" : "low", reads ? reading / reads : 0,
 			    sched.active_us, sched.idle_us);
 		}
-		sleep_us(fts_poll_next_sleep_us(&sched, looked, read_at, waiting, fts_any_contact_down()));
+		bool down_now = fts_any_contact_down();
+		uint32_t next_sleep = fts_poll_next_sleep_us(&sched, looked, read_at, waiting, down_now);
+		if (down_now && read_at - looked >= sched.active_us) {
+			next_sleep = 200u;
+		}
+		sleep_us(next_sleep);
 	}
 }
 

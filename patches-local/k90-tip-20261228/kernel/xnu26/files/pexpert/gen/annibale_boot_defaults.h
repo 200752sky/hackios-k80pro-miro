@@ -16,6 +16,6 @@
 	"ufs_native_auto_hibern8=2 " \
 	"lowdma=0xc9238000 lowdma_mb=128 " \
 	"sensors_accel_diag=1 sensors_gyro_diag=1 sensors_mag_diag=1 " \
-	"adreno8_ifpc=0 "
+	"adreno8_ifpc=0 gemnoc_qos=1 "
 
 #endif /* _ANNIBALE_BOOT_DEFAULTS_H */
