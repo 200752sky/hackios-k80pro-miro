@@ -132,11 +132,11 @@ fts_read(uint8_t reg, uint8_t ctrl, uint8_t *data, uint32_t length)
 	return true;
 }
 
-static bool
-fts_probe_map_valid(void)
+static uint32_t
+fts_probe_map_bad(void)
 {
 	if (!fts_read(0x01, 0x80, fts_map, FTS_MAP_BYTES)) {
-		return false;
+		return FTS_NODES + 1u;
 	}
 	uint32_t bad = 0;
 	for (uint32_t i = 0; i < FTS_NODES; i++) {
@@ -145,7 +145,7 @@ fts_probe_map_valid(void)
 			bad++;
 		}
 	}
-	return bad == 0;
+	return bad;
 }
 
 static bool
@@ -166,19 +166,33 @@ fts_probe(bool verbose)
 		}
 		return false;
 	}
-	bool map_ok = fts_probe_map_valid();
+	if ((rom[0] == 0 && rom[1] == 0 && chip == 0) || (rom[0] == 0xff && rom[1] == 0xff) ||
+	    !(chip == 0x36 || chip == 0x56 || chip == 0xc1 || (rom[0] == 0x00 && rom[1] == 0x01))) {
+		if (verbose) {
+			printf("fts: boot ROM id %02x %02x, chip id %02x (invalid)\n", rom[0], rom[1], chip);
+		}
+		return false;
+	}
+	/* After reset, FT3683 takes ~250-350 ms to populate its first 720-node capacitance frame.
+	 * Wait up to 500 ms and require 2 consecutive 0-error full frames to validate SPI signal integrity. */
+	uint32_t bad = FTS_NODES + 1u, ok_streak = 0;
+	for (int tries = 0; tries < 22; tries++) {
+		bad = fts_probe_map_bad();
+		if (bad == 0) {
+			if (++ok_streak >= 2u) {
+				break;
+			}
+		} else {
+			ok_streak = 0;
+			fts_sleep_ms(25);
+		}
+	}
 	if (verbose) {
-		printf("fts: boot ROM id %02x %02x, chip id %02x (map %s)\n",
-		    rom[0], rom[1], chip, map_ok ? "ok" : "bad");
+		printf("fts: boot ROM id %02x %02x, chip id %02x (map %s, bad=%u, s0=%02x%02x s1=%02x%02x)\n",
+		    rom[0], rom[1], chip, ok_streak >= 2u ? "ok" : "bad", bad,
+		    fts_map[64], fts_map[65], fts_map[66], fts_map[67]);
 	}
-	if ((rom[0] == 0 && rom[1] == 0 && chip == 0) || (rom[0] == 0xff && rom[1] == 0xff)) {
-		return false;
-	}
-	if (!map_ok) {
-		return false;
-	}
-	/* Reject shifted/garbled headers like ef ef / c3 when chip id is invalid. */
-	return (chip == 0x36 || chip == 0x56 || chip == 0xc1 || (rom[0] == 0x00 && rom[1] == 0x01));
+	return ok_streak >= 2u;
 }
 
 static uint32_t
@@ -641,11 +655,11 @@ bring_up(void)
 		if (touch_steps < 5) {
 			return false;
 		}
-		uint32_t spi_hz = 33333333u;
+		uint32_t spi_hz = 50000000u;
 
 		PE_parse_boot_argn("touch_spi_hz", &spi_hz, sizeof(spi_hz));
 		if (spi_hz < 100000u || spi_hz > 50000000u) {
-			spi_hz = 33333333u;
+			spi_hz = 50000000u;
 		}
 		if (use_gpi) {
 			const char *gpi_err = gpi_spi_init(spi_hz);
