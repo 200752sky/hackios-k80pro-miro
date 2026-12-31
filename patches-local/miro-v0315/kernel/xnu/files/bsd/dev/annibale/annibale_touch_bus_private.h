@@ -519,6 +519,7 @@ bitbang_transfer_split(const uint8_t *hdr, uint32_t hdr_len, uint8_t *rx, uint32
 		for (int bit = 7; bit >= 0; bit--) {
 			*out = (o >> bit & 1) ? 2 : 0;
 			*clk = 2;
+			(void)*in;
 			*clk = 0;
 		}
 	}
@@ -544,3 +545,535 @@ bitbang_transfer_split(const uint8_t *hdr, uint32_t hdr_len, uint8_t *rx, uint32
 }
 
 static bool (*spi_transfer)(const uint8_t *tx, uint8_t *rx, uint32_t length);
+
+#ifdef ANNIBALE_TOUCH_USE_GPI
+
+/* ---- QUPv3 GPI/GSI hardware SPI DMA (gpi@a00000, GPII 1, qup1_se2) ----------------------------- */
+
+#define GPI_PHYS                0x00a00000UL
+#define GPI_SIZE                0x60000UL
+#define GPI_EE_OFFSET           0x10000UL
+#define GPI_GPII_ID             1u              /* GPII 1 (gpii-mask 0x1e: 1..4 owned by APPS) */
+#define GPI_SE_ID               2u              /* qup1_se2 */
+#define GPI_PROTO_SPI           1u              /* QCOM_GPI_SPI */
+#define GPI_SMMU_STREAM_GPI     0xb6u           /* gpi@a00000 apps_smmu SID */
+#define GPI_SMMU_STREAM_QUP     0xa3u           /* qupv3_1 apps_smmu SID */
+
+#define GPI_CH_TX               0u
+#define GPI_CH_RX               1u
+#define GPI_TRE_SIZE            16u
+#define GPI_CH_RING_BYTES       1024u           /* 64 TREs, naturally aligned */
+#define GPI_EV_RING_BYTES       2048u           /* 128 EREs, naturally aligned */
+#define GPI_DMA_BUF_MAX         4096u
+
+#define GPI_BASE(n)             (gpi_base + GPI_EE_OFFSET + 0x4000UL * (n))
+#define GPI_CH_CTX(k)           (gpii_base + 0x0000UL + 0x80UL * (k))
+#define GPI_CH_QOS(k)           (gpii_base + 0x005cUL + 0x80UL * (k))
+#define GPI_CH_SCRATCH(k, i)    (gpii_base + 0x0060UL + 0x80UL * (k) + 4UL * (i))
+#define GPI_EV_CTX              (gpii_base + 0x1000UL)
+#define GPI_CH_DB(k)            (gpii_base + 0x2000UL + 8UL * (k))
+#define GPI_EV_DB               (gpii_base + 0x2100UL)
+#define GPI_STATUS              (gpii_base + 0x3000UL)
+#define GPI_CH_CMD              (gpii_base + 0x3008UL)
+#define GPI_EV_CMD              (gpii_base + 0x3010UL)
+#define GPI_TYPE_IRQ            (gpii_base + 0x3080UL)
+#define GPI_TYPE_IRQ_MSK        (gpii_base + 0x3088UL)
+#define GPI_SRC_CH_IRQ          (gpii_base + 0x3090UL)
+#define GPI_SRC_EV_IRQ          (gpii_base + 0x3094UL)
+#define GPI_SRC_CH_IRQ_MSK      (gpii_base + 0x3098UL)
+#define GPI_SRC_EV_IRQ_MSK      (gpii_base + 0x309cUL)
+#define GPI_SRC_CH_IRQ_CLR      (gpii_base + 0x30a0UL)
+#define GPI_SRC_EV_IRQ_CLR      (gpii_base + 0x30a4UL)
+#define GPI_SRC_IEOB_IRQ_MSK    (gpii_base + 0x30b8UL)
+#define GPI_SRC_IEOB_IRQ_CLR    (gpii_base + 0x30c0UL)
+#define GPI_GLOB_IRQ_STTS       (gpii_base + 0x3100UL)
+#define GPI_GLOB_IRQ_EN         (gpii_base + 0x3108UL)
+#define GPI_GLOB_IRQ_CLR        (gpii_base + 0x3110UL)
+#define GPI_GPII_IRQ_STTS       (gpii_base + 0x3118UL)
+#define GPI_GPII_IRQ_EN         (gpii_base + 0x3120UL)
+#define GPI_GPII_IRQ_CLR        (gpii_base + 0x3128UL)
+#define GPI_INTSET              (gpii_base + 0x3180UL)
+#define GPI_MSI_BASE_LSB        (gpii_base + 0x3188UL)
+#define GPI_MSI_BASE_MSB        (gpii_base + 0x318cUL)
+#define GPI_ERROR_LOG           (gpii_base + 0x3200UL)
+#define GPI_GPII_SCRATCH_0      (gpii_base + 0x3400UL)
+#define GPI_GPII_SCRATCH_1      (gpii_base + 0x3404UL)
+
+#define A_QSPI_REF_CMD          (gcc + 0x188c0)
+#define A_QSPI_REF_DFSR         (gcc + 0x188d4)         /* bit 0: DFS enabled */
+#define A_QSPI_PERF_CFG(l)      (gcc + 0x188dc + 4UL * (l))
+#define A_QSPI_PERF_M(l)        (gcc + 0x1891c + 4UL * (l))
+#define A_QSPI_PERF_N(l)        (gcc + 0x1895c + 4UL * (l))
+
+static vm_offset_t gpi_base, gpii_base;
+static vm_offset_t gpi_dma_va;
+static uint64_t gpi_dma_pa;
+static uint8_t *gpi_tx_ring, *gpi_rx_ring, *gpi_ev_ring, *gpi_tx_buf, *gpi_rx_buf;
+static uint64_t gpi_tx_ring_pa, gpi_rx_ring_pa, gpi_ev_ring_pa, gpi_tx_buf_pa, gpi_rx_buf_pa;
+static uint32_t gpi_tx_wp, gpi_rx_wp, gpi_ev_rp, gpi_ev_wp;
+static uint32_t gpi_clk_src, gpi_clk_div, gpi_actual_hz;
+static bool gpi_ready, gpi_rx_ev_logged;
+
+static void
+clocks_select_spi_rate(uint32_t target_hz, uint32_t *clk_src_out, uint32_t *clk_div_out, uint32_t *actual_hz_out)
+{
+	uint32_t s2_div = (rd(A_S2_CLK_SRC_DIV) & 0xfu) + 1u;
+	uint32_t dfsr = rd(A_QSPI_REF_DFSR);
+	uint32_t best_src = 0, best_div = 1, best_hz = 0;
+
+	if (dfsr & 1u) {
+		uint32_t best_err = 0xffffffffu;
+
+		for (uint32_t l = 0; l < 8u; l++) {
+			uint32_t r_hz = rcg_rate(annibale_parent, rd(A_QSPI_PERF_CFG(l)),
+			    rd(A_QSPI_PERF_M(l)), rd(A_QSPI_PERF_N(l))) / s2_div;
+
+			if (r_hz == 0) {
+				continue;
+			}
+			uint32_t div = (r_hz + target_hz - 1u) / target_hz;
+			if (div < 1u) {
+				div = 1u;
+			} else if (div > 0xfffu) {
+				div = 0xfffu;
+			}
+			uint32_t hz = r_hz / div;
+			uint32_t err = hz <= target_hz ? target_hz - hz : hz - target_hz;
+
+			if (hz > 0 && (best_hz == 0 || err < best_err)) {
+				best_err = err;
+				best_src = l;
+				best_div = div;
+				best_hz = hz;
+			}
+		}
+		if (best_hz != 0) {
+			*clk_src_out = best_src;
+			*clk_div_out = best_div;
+			*actual_hz_out = best_hz;
+			return;
+		}
+	}
+	/* Non-DFS RCG: boost source to 100 MHz (GPLL0 600 MHz / 6) when target exceeds current source. */
+	if (target_hz > se_source_hz && !(rd(A_QSPI_REF_CMD) & 1u)) {
+		uint32_t old_cfg = rd(A_QSPI_REF_CFG);
+		uint32_t new_cfg = (old_cfg & (1u << 20)) | (1u << 8) | 11u; /* GPLL0_OUT_MAIN (600 MHz) / 6 = 100 MHz */
+
+		wr(A_QSPI_REF_M, 0);
+		wr(A_QSPI_REF_N, 0);
+		wr(A_QSPI_REF_CFG, new_cfg);
+		wr(A_QSPI_REF_CMD, rd(A_QSPI_REF_CMD) | 1u);
+		for (int i = 0; i < 1000 && (rd(A_QSPI_REF_CMD) & 1u); i++) {
+			sleep_us(1);
+		}
+		if (!(rd(A_QSPI_REF_CMD) & 1u)) {
+			uint32_t new_hz = rcg_rate(annibale_parent, rd(A_QSPI_REF_CFG),
+			    rd(A_QSPI_REF_M), rd(A_QSPI_REF_N)) / s2_div;
+
+			if (new_hz > 0 && !(rd(A_SE2_HALT) & CLOCK_OFF)) {
+				se_source_hz = new_hz;
+				printf("fts: bumped SE2 source clock to %u Hz (cfg %#x)\n", se_source_hz, rd(A_QSPI_REF_CFG));
+			} else {
+				wr(A_QSPI_REF_CFG, old_cfg);
+				wr(A_QSPI_REF_CMD, rd(A_QSPI_REF_CMD) | 1u);
+				for (int i = 0; i < 1000 && (rd(A_QSPI_REF_CMD) & 1u); i++) {
+					sleep_us(1);
+				}
+			}
+		} else {
+			printf("fts: SE2 RCG update timed out (cmd %#x cfg %#x), keeping %u Hz\n",
+			    rd(A_QSPI_REF_CMD), rd(A_QSPI_REF_CFG), se_source_hz);
+		}
+	}
+	uint32_t div = (se_source_hz + target_hz - 1u) / target_hz;
+	if (div < 1u) {
+		div = 1u;
+	} else if (div > 0xfffu) {
+		div = 0xfffu;
+	}
+	*clk_src_out = 0;
+	*clk_div_out = div;
+	*actual_hz_out = se_source_hz / div;
+}
+
+static void
+gpi_drain_status_irqs(void)
+{
+	uint32_t st;
+
+	if ((st = rd(GPI_SRC_CH_IRQ)) != 0) {
+		wr(GPI_SRC_CH_IRQ_CLR, st);
+	}
+	if ((st = rd(GPI_SRC_EV_IRQ)) != 0) {
+		wr(GPI_SRC_EV_IRQ_CLR, st);
+	}
+	wr(GPI_SRC_IEOB_IRQ_CLR, 1u);
+	if ((st = rd(GPI_GLOB_IRQ_STTS)) != 0) {
+		wr(GPI_GLOB_IRQ_CLR, st);
+		wr(GPI_ERROR_LOG, 0);
+	}
+	if ((st = rd(GPI_GPII_IRQ_STTS)) != 0) {
+		wr(GPI_GPII_IRQ_CLR, st);
+	}
+}
+
+static bool
+gpi_send_ev_cmd(uint32_t opcode, uint32_t want_state)
+{
+	wr(GPI_SRC_EV_IRQ_CLR, 0xffffffffu);
+	__builtin_arm_dsb(0xf);
+	wr(GPI_EV_CMD, (opcode << 24) | 0u);
+	for (int i = 0; i < 2500; i++) {
+		uint32_t ev_irq = rd(GPI_SRC_EV_IRQ);
+		uint32_t st = (rd(GPI_EV_CTX + 0x00) >> 20) & 0xfu;
+
+		if (ev_irq != 0) {
+			wr(GPI_SRC_EV_IRQ_CLR, ev_irq);
+			if (want_state == 0xffu || st == want_state) {
+				return true;
+			}
+			printf("fts: gpi ev cmd %u ended in state %u (want %u, err %#x)\n",
+			    opcode, st, want_state, rd(GPI_ERROR_LOG));
+			return false;
+		}
+		if (want_state != 0xffu && st == want_state) {
+			return true;
+		}
+		sleep_us(100);
+	}
+	printf("fts: gpi ev cmd %u timed out (type_irq %#x ev_ctx0 %#x err %#x)\n",
+	    opcode, rd(GPI_TYPE_IRQ), rd(GPI_EV_CTX + 0x00), rd(GPI_ERROR_LOG));
+	return false;
+}
+
+static bool
+gpi_send_ch_cmd(uint32_t chid, uint32_t opcode, uint32_t want_state)
+{
+	wr(GPI_SRC_CH_IRQ_CLR, 1u << chid);
+	__builtin_arm_dsb(0xf);
+	wr(GPI_CH_CMD, (opcode << 24) | chid);
+	for (int i = 0; i < 2500; i++) {
+		uint32_t ch_irq = rd(GPI_SRC_CH_IRQ);
+		uint32_t st = (rd(GPI_CH_CTX(chid) + 0x00) >> 20) & 0xfu;
+
+		if (ch_irq & (1u << chid)) {
+			wr(GPI_SRC_CH_IRQ_CLR, 1u << chid);
+			if (st == 4u) { /* CH_STATE_STOP_IN_PROC */
+				sleep_us(50);
+				continue;
+			}
+			if (want_state == 0xffu || st == want_state) {
+				return true;
+			}
+			printf("fts: gpi ch%u cmd %u ended in state %u (want %u, err %#x)\n",
+			    chid, opcode, st, want_state, rd(GPI_ERROR_LOG));
+			return false;
+		}
+		if (want_state != 0xffu && st == want_state) {
+			return true;
+		}
+		sleep_us(100);
+	}
+	printf("fts: gpi ch%u cmd %u timed out (type_irq %#x ch_ctx0 %#x err %#x)\n",
+	    chid, opcode, rd(GPI_TYPE_IRQ), rd(GPI_CH_CTX(chid) + 0x00), rd(GPI_ERROR_LOG));
+	return false;
+}
+
+static void
+gpi_spi_set_speed(uint32_t target_hz)
+{
+	clocks_select_spi_rate(target_hz, &gpi_clk_src, &gpi_clk_div, &gpi_actual_hz);
+}
+
+static const char *
+gpi_spi_init(uint32_t target_hz)
+{
+	if ((rd(GENI_FW_REVISION_RO) >> 8 & 0xffu) != 1u) {
+		return "the serial engine has no SPI firmware";
+	}
+	if (!annibale_apps_smmu_bypass(GPI_SMMU_STREAM_GPI)) {
+		return "apps SMMU bypass failed for gpi@a00000";
+	}
+	(void)annibale_apps_smmu_bypass(GPI_SMMU_STREAM_QUP);
+
+	if (gpi_base == 0) {
+		gpi_base = ml_io_map(GPI_PHYS, GPI_SIZE);
+		if (gpi_base == 0) {
+			return "cannot map gpi@a00000";
+		}
+		gpii_base = GPI_BASE(GPI_GPII_ID);
+	}
+	if (!(rd(GPI_STATUS) & 1u)) {
+		return "GSI is not enabled on GPII 1";
+	}
+	if (gpi_dma_va == 0) {
+		if (kmem_alloc_contig(kernel_map, &gpi_dma_va, 16384u, PAGE_MASK, 0, 0,
+		    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
+			return "cannot allocate 16 KiB DMA page for GPI rings";
+		}
+		gpi_dma_pa = kvtophys(gpi_dma_va);
+		if (gpi_dma_pa == 0 || (gpi_dma_pa & (GPI_EV_RING_BYTES - 1u)) != 0) {
+			return "GPI DMA page physical address invalid or unaligned";
+		}
+		gpi_tx_ring = (uint8_t *)(gpi_dma_va + 0x0000u);
+		gpi_rx_ring = (uint8_t *)(gpi_dma_va + 0x0400u);
+		gpi_ev_ring = (uint8_t *)(gpi_dma_va + 0x0800u);
+		gpi_tx_buf  = (uint8_t *)(gpi_dma_va + 0x1000u);
+		gpi_rx_buf  = (uint8_t *)(gpi_dma_va + 0x2000u);
+		gpi_tx_ring_pa = gpi_dma_pa + 0x0000u;
+		gpi_rx_ring_pa = gpi_dma_pa + 0x0400u;
+		gpi_ev_ring_pa = gpi_dma_pa + 0x0800u;
+		gpi_tx_buf_pa  = gpi_dma_pa + 0x1000u;
+		gpi_rx_buf_pa  = gpi_dma_pa + 0x2000u;
+		FlushPoC_DcacheRegion(gpi_dma_va, 16384u);
+	}
+
+	/* Configure GENI SE2 for GPI DMA mode (matching spi-geni-qcom.c / qcom-geni-se.c). */
+	uint32_t fdepth = (rd(SE_HW_PARAM_0) >> 16) & 0x3fu;
+	if (fdepth < 4u) {
+		fdepth = 16u;
+	}
+	wr(SE_GSI_EVENT_EN, 0);
+	wr(GENI_M_IRQ_CLEAR, 0xffffffffu);
+	wr(GENI_S_IRQ_CLEAR, 0xffffffffu);
+	wr(SE_DMA_TX_IRQ_CLR, 0xffffffffu);
+	wr(SE_DMA_RX_IRQ_CLR, 0xffffffffu);
+	wr(GENI_CGC_CTRL, rd(GENI_CGC_CTRL) | 0x7fu);
+	wr(SE_DMA_GENERAL_CFG, rd(SE_DMA_GENERAL_CFG) | 0xfu);
+	wr(GENI_OUTPUT_CTRL, 0x7fu);
+	wr(GENI_FORCE_DEFAULT, 1u);
+	wr(GENI_RX_WATERMARK, fdepth - 3u);
+	wr(GENI_RX_RFR_WATERMARK, fdepth - 2u);
+	wr(SE_IRQ_EN, 0);
+	wr(GENI_M_IRQ_EN, rd(GENI_M_IRQ_EN) & ~((1u << 0) | (1u << 26) | (1u << 27) | (1u << 30)));
+	wr(GENI_DMA_MODE_EN, 1u);
+	wr(SE_GSI_EVENT_EN, 0xfu);
+	wr(SPI_TRANS_CFG, rd(SPI_TRANS_CFG) & ~2u);
+
+	/* Enable GPII 1 status bits (polled; GIC line stays masked). */
+	gpi_drain_status_irqs();
+	wr(GPI_TYPE_IRQ_MSK, 0x4fu);
+	wr(GPI_SRC_IEOB_IRQ_MSK, 0x1u);
+	wr(GPI_SRC_CH_IRQ_MSK, 0x3u);
+	wr(GPI_SRC_EV_IRQ_MSK, 0x1u);
+	wr(GPI_GLOB_IRQ_EN, 0xfu);
+	wr(GPI_GPII_IRQ_EN, 0xfu);
+	wr(GPI_MSI_BASE_LSB, 0);
+	wr(GPI_MSI_BASE_MSB, 0);
+	wr(GPI_GPII_SCRATCH_0, 0);
+	wr(GPI_GPII_SCRATCH_1, 0);
+	wr(GPI_INTSET, 1u);
+	wr(GPI_ERROR_LOG, 0);
+
+	/* Clean up any previously allocated channels if re-initializing. */
+	for (uint32_t k = 0; k < 2u; k++) {
+		uint32_t st = (rd(GPI_CH_CTX(k) + 0x00) >> 20) & 0xfu;
+		if (st == 2u) {
+			(void)gpi_send_ch_cmd(k, 2u, 3u);   /* STOP */
+		}
+		if (st != 0u) {
+			(void)gpi_send_ch_cmd(k, 9u, 1u);   /* RESET */
+			(void)gpi_send_ch_cmd(k, 10u, 0xffu); /* DEALLOC */
+		}
+	}
+	if (((rd(GPI_EV_CTX + 0x00) >> 20) & 0xfu) != 0u) {
+		(void)gpi_send_ev_cmd(10u, 0xffu);          /* EV DEALLOC */
+	}
+
+	/* Allocate and program Event Ring 0. */
+	if (!gpi_send_ev_cmd(0u, 1u)) {
+		return "GPII 1 EV ring allocate failed";
+	}
+	wr(GPI_EV_CTX + 0x00, (GPI_TRE_SIZE << 24) | (1u << 16) | 2u); /* el_size=16, IRQ, GPI_EV */
+	wr(GPI_EV_CTX + 0x04, GPI_EV_RING_BYTES);
+	wr(GPI_EV_CTX + 0x08, (uint32_t)gpi_ev_ring_pa);
+	wr(GPI_EV_CTX + 0x0c, (uint32_t)(gpi_ev_ring_pa >> 32));
+	wr(GPI_EV_DB  + 0x04, (uint32_t)(gpi_ev_ring_pa >> 32));
+	wr(GPI_EV_CTX + 0x20, 0);
+	wr(GPI_EV_CTX + 0x28, 0);
+	wr(GPI_EV_CTX + 0x2c, 0);
+	wr(GPI_EV_CTX + 0x30, 0);
+	wr(GPI_EV_CTX + 0x34, 0);
+	gpi_ev_rp = 0;
+	gpi_ev_wp = GPI_EV_RING_BYTES - GPI_TRE_SIZE;
+	__builtin_arm_dsb(0xf);
+	wr(GPI_EV_DB + 0x00, (uint32_t)(gpi_ev_ring_pa + gpi_ev_wp));
+
+	/* Allocate and program CH0 (TX, dir=1) and CH1 (RX, dir=0). */
+	for (uint32_t k = 0; k < 2u; k++) {
+		uint64_t rpa = k == GPI_CH_TX ? gpi_tx_ring_pa : gpi_rx_ring_pa;
+		uint32_t dir = k == GPI_CH_TX ? 1u : 0u;
+		uint32_t pair = k ^ 1u;
+
+		if (!gpi_send_ch_cmd(k, 0u, 1u)) {
+			return "GPII 1 channel allocate failed";
+		}
+		wr(GPI_CH_CTX(k) + 0x00, (GPI_TRE_SIZE << 24) | (0u << 14) | (dir << 3) | 2u);
+		wr(GPI_CH_CTX(k) + 0x04, GPI_CH_RING_BYTES);
+		wr(GPI_CH_CTX(k) + 0x08, (uint32_t)rpa);
+		wr(GPI_CH_CTX(k) + 0x0c, (uint32_t)(rpa >> 32));
+		wr(GPI_CH_DB(k)  + 0x04, (uint32_t)(rpa >> 32));
+		wr(GPI_CH_SCRATCH(k, 0), (pair << 16) | (GPI_PROTO_SPI << 4) | GPI_SE_ID);
+		wr(GPI_CH_SCRATCH(k, 1), 0);
+		wr(GPI_CH_SCRATCH(k, 2), 0);
+		wr(GPI_CH_SCRATCH(k, 3), 0);
+		wr(GPI_CH_QOS(k), 1u);
+	}
+	__builtin_arm_dsb(0xf);
+	gpi_tx_wp = 0;
+	gpi_rx_wp = 0;
+
+	/* Start CH0 and CH1. */
+	for (uint32_t k = 0; k < 2u; k++) {
+		if (!gpi_send_ch_cmd(k, 1u, 2u)) {
+			return "GPII 1 channel start failed";
+		}
+	}
+
+	gpi_spi_set_speed(target_hz);
+	gpi_ready = true;
+	printf("fts: GPI/GSI DMA ready on GPII %u SE %u (pa %#llx, clk_src=%u clk_div=%u -> %u Hz, dfsr %#x)\n",
+	    GPI_GPII_ID, GPI_SE_ID, (unsigned long long)gpi_dma_pa, gpi_clk_src, gpi_clk_div, gpi_actual_hz,
+	    rd(A_QSPI_REF_DFSR));
+	return NULL;
+}
+
+static inline void
+gpi_push_tre(uint8_t *ring, uint32_t *wp, uint32_t d0, uint32_t d1, uint32_t d2, uint32_t d3)
+{
+	uint32_t *slot = (uint32_t *)(ring + *wp);
+
+	slot[0] = d0;
+	slot[1] = d1;
+	slot[2] = d2;
+	slot[3] = d3;
+	*wp = (*wp + GPI_TRE_SIZE) & (GPI_CH_RING_BYTES - 1u);
+}
+
+static bool
+gpi_spi_transfer(const uint8_t *tx, uint8_t *rx, uint32_t length)
+{
+	static unsigned gpi_complaints;
+
+	if (!gpi_ready || length == 0 || length > GPI_DMA_BUF_MAX) {
+		return false;
+	}
+	if (tx) {
+		memcpy(gpi_tx_buf, tx, length);
+	} else {
+		memset(gpi_tx_buf, 0, length);
+	}
+	CleanPoC_DcacheRegion((vm_offset_t)gpi_tx_buf, length);
+	if (rx) {
+		FlushPoC_DcacheRegion((vm_offset_t)gpi_rx_buf, length);
+	}
+
+	/* RX TRE (CH1): DMA IN with IEOT. */
+	gpi_push_tre(gpi_rx_ring, &gpi_rx_wp,
+	    (uint32_t)gpi_rx_buf_pa,
+	    (uint32_t)(gpi_rx_buf_pa >> 32),
+	    length & 0xffffffu,
+	    (0x10u << 16) | (1u << 9));
+
+	/* TX TREs (CH0): CONFIG0 + GO (SPI_DUPLEX, CHAIN|LINK) + DMA OUT (IEOT). */
+	gpi_push_tre(gpi_tx_ring, &gpi_tx_wp,
+	    (4u & 0x1fu) | (1u << 24) | (1u << 25),
+	    0u,
+	    (gpi_clk_div & 0xfffu) | ((gpi_clk_src & 0xfu) << 16),
+	    (0x22u << 16) | (1u << 0));
+	gpi_push_tre(gpi_tx_ring, &gpi_tx_wp,
+	    3u, /* SPI_DUPLEX=3, CS=0, FRAG=0 */
+	    0u,
+	    0u,
+	    (0x20u << 16) | (1u << 0) | (1u << 11));
+	gpi_push_tre(gpi_tx_ring, &gpi_tx_wp,
+	    (uint32_t)gpi_tx_buf_pa,
+	    (uint32_t)(gpi_tx_buf_pa >> 32),
+	    length & 0xffffffu,
+	    (0x10u << 16) | (1u << 9));
+
+	CleanPoC_DcacheRegion((vm_offset_t)gpi_rx_ring, GPI_CH_RING_BYTES);
+	CleanPoC_DcacheRegion((vm_offset_t)gpi_tx_ring, GPI_CH_RING_BYTES);
+	__builtin_arm_dsb(0xf);
+
+	/* Ring RX doorbell first, then TX doorbell (same order as spi-geni-qcom.c). */
+	wr(GPI_CH_DB(GPI_CH_RX), (uint32_t)(gpi_rx_ring_pa + gpi_rx_wp));
+	__builtin_arm_dsb(0xf);
+	wr(GPI_CH_DB(GPI_CH_TX), (uint32_t)(gpi_tx_ring_pa + gpi_tx_wp));
+
+	bool got_tx = false, got_rx = false, had_err = false;
+	uint64_t deadline, tx_done_at = 0, spin_until;
+	uint64_t now = mach_absolute_time();
+
+	clock_interval_to_deadline(50, NSEC_PER_MSEC, &deadline);
+	clock_interval_to_deadline(2, NSEC_PER_MSEC, &spin_until);
+
+	while ((now = mach_absolute_time()) < deadline) {
+		uint32_t hw_rp_lo = rd(GPI_EV_CTX + 0x10);
+		bool progressed = false;
+
+		while (hw_rp_lo != (uint32_t)(gpi_ev_ring_pa + gpi_ev_rp)) {
+			vm_offset_t slot_va = (vm_offset_t)(gpi_ev_ring + gpi_ev_rp);
+			FlushPoC_DcacheRegion(slot_va, GPI_TRE_SIZE);
+			const volatile uint32_t *ere = (const volatile uint32_t *)slot_va;
+			uint32_t dw2 = ere[2], dw3 = ere[3];
+			uint8_t code = (uint8_t)(dw2 >> 24);
+			uint8_t type = (uint8_t)((dw3 >> 16) & 0xffu);
+			uint8_t chid = (uint8_t)(dw3 >> 24);
+
+			if (type == 0x22u || type == 0x30u) {
+				if (code == 16u) {
+					had_err = true;
+				}
+				if (chid == GPI_CH_TX) {
+					got_tx = true;
+					if (tx_done_at == 0) {
+						clock_interval_to_deadline(250, NSEC_PER_USEC, &tx_done_at);
+					}
+				} else if (chid == GPI_CH_RX) {
+					got_rx = true;
+				}
+			}
+			gpi_ev_rp = (gpi_ev_rp + GPI_TRE_SIZE) & (GPI_EV_RING_BYTES - 1u);
+			gpi_ev_wp = (gpi_ev_wp + GPI_TRE_SIZE) & (GPI_EV_RING_BYTES - 1u);
+			progressed = true;
+			hw_rp_lo = rd(GPI_EV_CTX + 0x10);
+		}
+		if (progressed) {
+			__builtin_arm_dsb(0xf);
+			wr(GPI_EV_DB + 0x00, (uint32_t)(gpi_ev_ring_pa + gpi_ev_wp));
+			wr(GPI_SRC_IEOB_IRQ_CLR, 1u);
+		}
+		if (got_tx && got_rx) {
+			break;
+		}
+		if (got_tx && tx_done_at != 0 && now >= tx_done_at) {
+			break;
+		}
+		if (now >= spin_until) {
+			sleep_us(50);
+		}
+	}
+
+	if (!got_tx || had_err) {
+		if (gpi_complaints++ < 8u) {
+			printf("fts: GPI transfer len=%u failed (tx=%u rx=%u err=%u ch0=%#x ch1=%#x ev_rp=%#x glob=%#x errlog=%#x)\n",
+			    length, got_tx, got_rx, had_err,
+			    rd(GPI_CH_CTX(0) + 0x00), rd(GPI_CH_CTX(1) + 0x00),
+			    rd(GPI_EV_CTX + 0x10), rd(GPI_GLOB_IRQ_STTS), rd(GPI_ERROR_LOG));
+		}
+		gpi_drain_status_irqs();
+		return false;
+	}
+	if (!gpi_rx_ev_logged) {
+		gpi_rx_ev_logged = true;
+		printf("fts: GPI first transfer ok (len=%u tx_ev=%u rx_ev=%u)\n", length, got_tx, got_rx);
+	}
+	if (rx) {
+		FlushPoC_DcacheRegion((vm_offset_t)gpi_rx_buf, length);
+		memcpy(rx, gpi_rx_buf, length);
+	}
+	return true;
+}
+
+#endif /* ANNIBALE_TOUCH_USE_GPI */

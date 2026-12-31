@@ -471,8 +471,15 @@ annibale_input_init(void)
 		annibale_cpufreq_init();
 	}
 	annibale_virtio_input_init();
-	annibale_goodix_init();
-	annibale_fts_init();
+	{
+		uint32_t ts = 0;
+
+		if (PE_parse_boot_argn("touchscreen", &ts, sizeof(ts)) && ts == 3) {
+			annibale_fts_init();
+		} else {
+			annibale_goodix_init();
+		}
+	}
 	annibale_ufs_init();
 	annibale_net_init();
 	annibale_bt_probe_init();

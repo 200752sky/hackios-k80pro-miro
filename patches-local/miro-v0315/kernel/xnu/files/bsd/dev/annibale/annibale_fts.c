@@ -17,17 +17,25 @@
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
+#include <mach/vm_param.h>
 #include <pexpert/pexpert.h>
 #include <sys/annibale_rpmh.h>
 #include <sys/annibale_input.h>
 #include <sys/systm.h>
+#include <vm/vm_kern.h>
+#include <vm/memory_types.h>
+#include "annibale_apps_smmu_private.h"
 
 extern void annibale_tl(const char *format, ...) __printflike(1, 2);
 
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 extern vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
+extern uint64_t kvtophys(vm_offset_t va);
+extern void CleanPoC_DcacheRegion(vm_offset_t va, size_t length);
+extern void FlushPoC_DcacheRegion(vm_offset_t va, size_t length);
 extern kern_return_t thread_terminate(thread_t thread);
 
+#define ANNIBALE_TOUCH_USE_GPI 1
 #include "annibale_touch_bus_private.h"
 
 static void
@@ -47,9 +55,9 @@ fts_sleep_ms(uint32_t ms)
 #define FTS_TX_MAX              (4 + 3 + FTS_MAP_BYTES + 16)
 
 static uint8_t fts_tx[FTS_TX_MAX], fts_rx[FTS_TX_MAX];
-static uint8_t fts_map[FTS_MAP_BYTES];
+static uint8_t fts_map[FTS_MAP_BYTES], fts_prev_map[FTS_MAP_BYTES];
 static uint32_t fts_base[FTS_NODES];
-static bool fts_base_ready;
+static bool fts_base_ready, fts_prev_valid, fts_using_gpi;
 static uint32_t flip;
 
 /*
@@ -66,19 +74,12 @@ static uint32_t flip;
  *    and fts_debug=1 logs the reason.
  * fts_filter=0 restores the direct mapping (old behaviour) for an A/B.
  */
-static uint32_t fts_filter = 1, fts_confirm = 2, fts_release_confirm = 2;
-static uint32_t fts_min_nodes = 2, fts_min_weight = 500, fts_jump_px = 220, fts_debug = 0;
+static uint32_t fts_filter = 1, fts_confirm = 1, fts_release_confirm = 1;
+static uint32_t fts_min_nodes = 2, fts_min_weight = 300, fts_jump_px = 600, fts_debug = 0;
 /* Peak thresholds: a fast-moving finger spreads and weakens its blob; the stock miro
  * algorithm uses mc_peak_thd=220 / noise 100.  Runtime-tunable from cmdline for testing. */
-static uint32_t fts_delta = 400, fts_floor = 200, fts_vel_div = 2;
-/* fts_smooth: the 18x40 capacitance centroid is noisy enough that a finger held still makes
- * the reported position wander left and right.  A frame of the map costs ~15 ms over the
- * bit-banged SPI, so the poll runs at ~66 Hz: a plain average either leaves jitter or lags
- * and teleports on a fast swipe.  Like the stock miro userspace algorithm, keep a smoothed
- * position and a smoothed velocity (Q8, pixels per frame): at rest the position is damped by
- * 1/fts_smooth; as speed approaches fts_fast_px (pixels per frame) the damping fades to 1 so
- * a fast swipe follows the finger without building lag or jumping. */
-static uint32_t fts_smooth = 6, fts_fast_px = 5;
+static uint32_t fts_delta = 280, fts_floor = 140, fts_vel_div = 2;
+static uint32_t fts_smooth = 4, fts_fast_px = 5;
 static uint32_t fts_idle_frames;
 static uint32_t fts_rejected;
 
@@ -132,6 +133,22 @@ fts_read(uint8_t reg, uint8_t ctrl, uint8_t *data, uint32_t length)
 }
 
 static bool
+fts_probe_map_valid(void)
+{
+	if (!fts_read(0x01, 0x80, fts_map, FTS_MAP_BYTES)) {
+		return false;
+	}
+	uint32_t bad = 0;
+	for (uint32_t i = 0; i < FTS_NODES; i++) {
+		uint32_t sample = ((uint32_t)fts_map[64 + 2 * i] << 8) | fts_map[65 + 2 * i];
+		if (sample == 0 || sample == 0xffffu) {
+			bad++;
+		}
+	}
+	return bad == 0;
+}
+
+static bool
 fts_probe(bool verbose)
 {
 	uint8_t rom[2] = { 0, 0 };
@@ -149,11 +166,19 @@ fts_probe(bool verbose)
 		}
 		return false;
 	}
+	bool map_ok = fts_probe_map_valid();
 	if (verbose) {
-		printf("fts: boot ROM id %02x %02x, chip id %02x\n", rom[0], rom[1], chip);
+		printf("fts: boot ROM id %02x %02x, chip id %02x (map %s)\n",
+		    rom[0], rom[1], chip, map_ok ? "ok" : "bad");
 	}
-	/* The panel answers; whether the report format is ever decoded is the algorithm's business. */
-	return !(rom[0] == 0 && rom[1] == 0 && chip == 0);
+	if ((rom[0] == 0 && rom[1] == 0 && chip == 0) || (rom[0] == 0xff && rom[1] == 0xff)) {
+		return false;
+	}
+	if (!map_ok) {
+		return false;
+	}
+	/* Reject shifted/garbled headers like ef ef / c3 when chip id is invalid. */
+	return (chip == 0x36 || chip == 0x56 || chip == 0xc1 || (rom[0] == 0x00 && rom[1] == 0x01));
 }
 
 static uint32_t
@@ -321,6 +346,11 @@ fts_poll(void)
 		seen.bad++;
 		return;
 	}
+	/* High-rate GPI polling can read between hardware capacitance scans; skip unchanged frames
+	 * so velocity smoothing is never damped by duplicate reads. */
+	if (fts_prev_valid && memcmp(fts_map + 64, fts_prev_map + 64, 2 * FTS_NODES) == 0) {
+		return;
+	}
 	for (uint32_t i = 0; i < FTS_NODES; i++) {
 		uint32_t sample = ((uint32_t)fts_map[64 + 2 * i] << 8) | fts_map[65 + 2 * i];
 
@@ -333,6 +363,8 @@ fts_poll(void)
 			fts_base[i] = sample;
 		}
 	}
+	memcpy(fts_prev_map + 64, fts_map + 64, 2 * FTS_NODES);
+	fts_prev_valid = true;
 	if (!fts_base_ready) {
 		fts_base_ready = true;
 		return;
@@ -540,10 +572,10 @@ power_on(void)
 static void
 use_engine_pins(void)
 {
-	gpio_configure(PIN_MISO, PIN_FUNCTION_SPI, PULL_NONE, 6, false);
-	gpio_configure(PIN_MOSI, PIN_FUNCTION_SPI, PULL_NONE, 6, false);
-	gpio_configure(PIN_CLK, PIN_FUNCTION_SPI, PULL_NONE, 6, false);
-	gpio_configure(PIN_CS, PIN_FUNCTION_SPI, PULL_NONE, 6, false);
+	gpio_configure(PIN_MISO, PIN_FUNCTION_SPI, PULL_NONE, 8, false);
+	gpio_configure(PIN_MOSI, PIN_FUNCTION_SPI, PULL_NONE, 8, false);
+	gpio_configure(PIN_CLK, PIN_FUNCTION_SPI, PULL_NONE, 8, false);
+	gpio_configure(PIN_CS, PIN_FUNCTION_SPI, PULL_NONE, 8, false);
 }
 
 static const char *
@@ -584,9 +616,10 @@ static bool
 bring_up(void)
 {
 	const char *problem = "its clocks cannot be turned on";
-	uint32_t touch_steps = 5;
+	uint32_t touch_steps = 5, use_gpi = 1;
 
 	PE_parse_boot_argn("touch_hv_steps", &touch_steps, sizeof(touch_steps));
+	PE_parse_boot_argn("touch_gpi", &use_gpi, sizeof(use_gpi));
 	if (touch_steps < 1 || touch_steps > 5) {
 		touch_steps = 5;
 	}
@@ -605,26 +638,50 @@ bring_up(void)
 		printf("fts: serial engine: firmware %#x, interface %#x, parameters %#x, param1 %#x, dma_en %#x, gsi_ev %#x, irq_en %#x\n",
 		    rd(GENI_FW_REVISION_RO), rd(GENI_IF_DISABLE_RO), rd(SE_HW_PARAM_0),
 		    rd(se + 0xe28), rd(GENI_DMA_MODE_EN), rd(SE_GSI_EVENT_EN), rd(SE_IRQ_EN));
-		/* Phase-2 readiness probe (read-only): QUP1 GPI DMA @ 0xa00000, ee_offset=0x10000, gpii_mask=0x1e (GPII 1..4) */
-		vm_offset_t gpi = ml_io_map(0x00a00000UL, 0x60000UL);
-		if (gpi != 0) {
-			vm_offset_t g1 = gpi + 0x10000UL + 0x4000UL * 1u; /* GPII 1 */
-			vm_offset_t g2 = gpi + 0x10000UL + 0x4000UL * 2u; /* GPII 2 */
-			printf("fts: gpi@a00000 probe: gpii1(ch0=%#x ch1=%#x ev0=%#x st=%#x hw0=%#x) gpii2(ch0=%#x st=%#x)\n",
-			    rd(g1 + 0x0000), rd(g1 + 0x0080), rd(g1 + 0x1000), rd(g1 + 0x3000), rd(g1 + 0x3040),
-			    rd(g2 + 0x0000), rd(g2 + 0x3000));
-		}
 		if (touch_steps < 5) {
 			return false;
 		}
-		uint32_t spi_hz = 1000000;
+		uint32_t spi_hz = 33333333u;
 
 		PE_parse_boot_argn("touch_spi_hz", &spi_hz, sizeof(spi_hz));
-		if (spi_hz < 100000 || spi_hz > 10000000) {
-			spi_hz = 1000000;
+		if (spi_hz < 100000u || spi_hz > 50000000u) {
+			spi_hz = 33333333u;
 		}
-		printf("fts: the bus at %u Hz\n", spi_hz);
-		problem = geni_spi_init(spi_hz);
+		if (use_gpi) {
+			const char *gpi_err = gpi_spi_init(spi_hz);
+			if (gpi_err == NULL) {
+				static const uint32_t ladder[] = {
+					50000000u, 33333333u, 25000000u, 19200000u, 12500000u, 9600000u, 4800000u, 1000000u
+				};
+				use_engine_pins();
+				spi_transfer = gpi_spi_transfer;
+				touch_reset();
+				uint32_t last_tried = 0;
+				for (unsigned idx = 0; idx <= sizeof(ladder) / sizeof(ladder[0]); idx++) {
+					uint32_t want = idx == 0 ? spi_hz : ladder[idx - 1];
+					if (want > spi_hz) {
+						continue;
+					}
+					gpi_spi_set_speed(want);
+					if (gpi_actual_hz == last_tried) {
+						continue;
+					}
+					last_tried = gpi_actual_hz;
+					printf("fts: probing via GPI/GSI DMA at %u Hz (want %u Hz, src=%u div=%u)\n",
+					    gpi_actual_hz, want, gpi_clk_src, gpi_clk_div);
+					if (fts_probe(true)) {
+						fts_using_gpi = true;
+						printf("fts: hardware GPI/GSI SPI locked at %u Hz!\n", gpi_actual_hz);
+						return true;
+					}
+				}
+				printf("fts: GPI/GSI SPI did not get a valid panel response; falling back\n");
+			} else {
+				printf("fts: GPI/GSI init skipped: %s\n", gpi_err);
+			}
+		}
+		printf("fts: trying GENI FIFO at %u Hz\n", spi_hz > 10000000u ? 10000000u : spi_hz);
+		problem = geni_spi_init(spi_hz > 10000000u ? 10000000u : spi_hz);
 	}
 	if (problem == NULL) {
 		use_engine_pins();
@@ -676,7 +733,7 @@ int_latch_on(void)
 	    rd(GPIO_INTR_CFG(PIN_INT)));
 }
 
-#define FTS_ACTIVE_POLL_US      4000u   /* active tier: 250 Hz */
+#define FTS_ACTIVE_POLL_US      2000u   /* active tier: 500 Hz on GPI/GSI DMA */
 #define FTS_IDLE_POLL_US        8000u   /* idle tier */
 #define FTS_IDLE_HOLD_US        200000u
 #define FTS_FALLBACK_US         16000u
@@ -795,6 +852,9 @@ fts_thread(__unused void *parameter, __unused wait_result_t result)
 		printf("fts: no %s touch screen\n", chip_name());
 		thread_terminate(current_thread());
 		return;
+	}
+	if (!fts_using_gpi && !PE_parse_boot_argn("fts_smooth", &fts_smooth, sizeof(fts_smooth))) {
+		fts_smooth = 6;
 	}
 	int_latch_on();
 	printf("fts: %s touch screen ready; polling active=%u us idle=%u us (hold=%u ms); filter=%u confirm=%u/%u nodes=%u weight=%u jump=%u smooth=%u fast=%u delta=%u floor=%u vdiv=%u\n",
