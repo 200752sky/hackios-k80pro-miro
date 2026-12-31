@@ -78,8 +78,8 @@ static uint32_t fts_filter = 1, fts_confirm = 1, fts_release_confirm = 1;
 static uint32_t fts_min_nodes = 2, fts_min_weight = 300, fts_jump_px = 600, fts_debug = 0;
 /* Peak thresholds: a fast-moving finger spreads and weakens its blob; the stock miro
  * algorithm uses mc_peak_thd=220 / noise 100.  Runtime-tunable from cmdline for testing. */
-static uint32_t fts_delta = 280, fts_floor = 140, fts_vel_div = 2;
-static uint32_t fts_smooth = 4, fts_fast_px = 5;
+static uint32_t fts_delta = 280, fts_floor = 140, fts_vel_div = 4;
+static uint32_t fts_smooth = 8, fts_fast_px = 10, fts_deadzone = 6;
 static uint32_t fts_idle_frames;
 static uint32_t fts_rejected;
 
@@ -93,10 +93,13 @@ static struct {
 struct fts_contact_state {
 	bool down;
 	bool candidate;
+	bool moving;
 	uint32_t cand_frames, cand_x, cand_y, cand_hx, cand_hy;
-	uint32_t x, y, hx, hy;          /* last reported position, pixels and 0..65535 */
+	uint32_t x, y, hx, hy;          /* last raw position (pixels) and last reported HID coords */
+	uint32_t rep_x, rep_y;          /* last reported pixel position for deadzone hysteresis */
 	uint32_t sx, sy;                /* smoothed position in Q8 pixels */
 	int32_t vx, vy;                 /* smoothed velocity in Q8 pixels per frame */
+	uint32_t still_frames;
 	uint32_t missed;
 };
 static struct fts_contact_state fts_contacts[FTS_MAX_CONTACTS];
@@ -340,8 +343,11 @@ fts_start_down(uint32_t id, const struct fts_peak *p)
 
 	c->down = true;
 	c->candidate = false;
+	c->moving = false;
+	c->still_frames = 0;
 	c->missed = 0;
 	c->x = p->x; c->y = p->y; c->hx = p->hx; c->hy = p->hy;
+	c->rep_x = p->x; c->rep_y = p->y;
 	c->sx = p->x << 8; c->sy = p->y << 8;
 	c->vx = c->vy = 0;
 	annibale_touch_post(ANNIBALE_TOUCH_DOWN, id, p->hx, p->hy);
@@ -471,19 +477,19 @@ fts_poll(void)
 		{
 			uint32_t rawx = peaks[bestp].x, rawy = peaks[bestp].y;
 			int32_t tx = (int32_t)(rawx << 8), ty = (int32_t)(rawy << 8);
-			/* Smoothed raw velocity (Q8 pixels per frame); noise alternates sign and
-			 * averages towards zero, a finger moving fast keeps its sign. */
+			/* Smoothed signed velocity (Q8 pixels per frame): alternating capacitance noise
+			 * averages toward zero while steady slow or fast finger motion accumulates cleanly. */
 			int32_t dvx = (int32_t)(rawx - c->x) << 8, dvy = (int32_t)(rawy - c->y) << 8;
 			uint32_t vdiv = fts_vel_div ? fts_vel_div : 1;
 			c->vx += (dvx - c->vx) / (int32_t)vdiv;
 			c->vy += (dvy - c->vy) / (int32_t)vdiv;
 			int32_t spx = c->vx < 0 ? -c->vx : c->vx, spy = c->vy < 0 ? -c->vy : c->vy;
-			int32_t speed = (spx > spy ? spx : spy) >> 8;
-			uint32_t k = 1;
-			if (fts_smooth > 1) {
-				int32_t fast = (int32_t)fts_fast_px;
-				if (speed < fast) {
-					k = 1u + ((fts_smooth - 1u) * (uint32_t)(fast - speed)) / (uint32_t)fast;
+			int32_t speed_q8 = spx > spy ? spx : spy;
+			uint32_t k = 1u;
+			if (fts_smooth > 1u) {
+				int32_t fast_q8 = (int32_t)(fts_fast_px << 8);
+				if (speed_q8 < fast_q8) {
+					k = 1u + ((fts_smooth - 1u) * (uint32_t)(fast_q8 - speed_q8)) / (uint32_t)fast_q8;
 				}
 			}
 			int32_t dx8 = tx - (int32_t)c->sx, dy8 = ty - (int32_t)c->sy;
@@ -496,14 +502,42 @@ fts_poll(void)
 			uint32_t ox = (c->sx + 128u) >> 8, oy = (c->sy + 128u) >> 8;
 			if (ox > 1439u) ox = 1439u;
 			if (oy > 3199u) oy = 3199u;
-			uint32_t ohx = ox * 65535u / 1439u, ohy = oy * 65535u / 3199u;
-			if (ohx != c->hx || ohy != c->hy) {
-				annibale_touch_post(ANNIBALE_TOUCH_MOVE, s, ohx, ohy);
-				seen.touches++;
-				seen.last_x = ox; seen.last_y = oy;
+
+			/* Hysteresis deadband: lock pointer dead-still under a held/stopped finger,
+			 * unlock smoothly once displacement passes fts_deadzone, and suppress 1-px twinkle
+			 * during very slow drags. */
+			uint32_t rdx = fts_absdiff(ox, c->rep_x), rdy = fts_absdiff(oy, c->rep_y);
+			uint32_t rdist = rdx > rdy ? rdx : rdy;
+			bool emit = false;
+			if (!c->moving) {
+				if (rdist >= fts_deadzone) {
+					c->moving = true;
+					c->still_frames = 0;
+					emit = true;
+				}
+			} else {
+				if (speed_q8 < 192 && rdist <= 2u) {
+					if (++c->still_frames >= 4u) {
+						c->moving = false;
+					}
+				} else {
+					c->still_frames = 0;
+					if (speed_q8 >= 384 || rdist >= 2u) {
+						emit = true;
+					}
+				}
+			}
+			if (emit) {
+				uint32_t ohx = ox * 65535u / 1439u, ohy = oy * 65535u / 3199u;
+				if (ohx != c->hx || ohy != c->hy) {
+					annibale_touch_post(ANNIBALE_TOUCH_MOVE, s, ohx, ohy);
+					seen.touches++;
+					seen.last_x = ox; seen.last_y = oy;
+					c->hx = ohx; c->hy = ohy;
+					c->rep_x = ox; c->rep_y = oy;
+				}
 			}
 			c->x = rawx; c->y = rawy;
-			c->hx = ohx; c->hy = ohy;
 		}
 	}
 
@@ -839,12 +873,14 @@ fts_thread(__unused void *parameter, __unused wait_result_t result)
 	PE_parse_boot_argn("fts_jump_px", &fts_jump_px, sizeof(fts_jump_px));
 	PE_parse_boot_argn("fts_smooth", &fts_smooth, sizeof(fts_smooth));
 	PE_parse_boot_argn("fts_fast_px", &fts_fast_px, sizeof(fts_fast_px));
+	PE_parse_boot_argn("fts_deadzone", &fts_deadzone, sizeof(fts_deadzone));
 	PE_parse_boot_argn("fts_delta", &fts_delta, sizeof(fts_delta));
 	PE_parse_boot_argn("fts_floor", &fts_floor, sizeof(fts_floor));
 	PE_parse_boot_argn("fts_vel_div", &fts_vel_div, sizeof(fts_vel_div));
 	PE_parse_boot_argn("fts_debug", &fts_debug, sizeof(fts_debug));
 	if (fts_smooth > 32) fts_smooth = 8;
-	if (fts_fast_px < 2 || fts_fast_px > 64) fts_fast_px = 8;
+	if (fts_fast_px < 2 || fts_fast_px > 64) fts_fast_px = 10;
+	if (fts_deadzone > 32) fts_deadzone = 6;
 	if (fts_delta < 150 || fts_delta > 2000) fts_delta = 400;
 	if (fts_floor < 50 || fts_floor > fts_delta) fts_floor = fts_delta / 2;
 	if (fts_vel_div < 1 || fts_vel_div > 8) fts_vel_div = 2;
@@ -866,9 +902,6 @@ fts_thread(__unused void *parameter, __unused wait_result_t result)
 		printf("fts: no %s touch screen\n", chip_name());
 		thread_terminate(current_thread());
 		return;
-	}
-	if (!fts_using_gpi && !PE_parse_boot_argn("fts_smooth", &fts_smooth, sizeof(fts_smooth))) {
-		fts_smooth = 6;
 	}
 	int_latch_on();
 	printf("fts: %s touch screen ready; polling active=%u us idle=%u us (hold=%u ms); filter=%u confirm=%u/%u nodes=%u weight=%u jump=%u smooth=%u fast=%u delta=%u floor=%u vdiv=%u\n",
