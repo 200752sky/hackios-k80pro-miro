@@ -628,22 +628,38 @@ mic_swr_master_on(void)
 	}
 	s[0x0314 / 4] |= 0x80000000u;        /* continue exec on cmd ignore */
 	say("VA SWR master link %s (status %#x)\n", linked ? "UP" : "DOWN", s[0x0014 / 4]);
-	/* The K90 dts declares swr-num-dev=5 on this master: if real slaves
-	 * enumerated, the mics may reach the macro as SWR_MIC channels decoded
-	 * off the bus rather than on the dedicated DMIC pads. */
+	/* Wait for at least one slave to finish auto-enumeration into logical dev 1..11
+	 * (bits [23:2]); bits [1:0] are Device 0 (unenumerated ping responder). */
 	uint32_t slv_st = 0;
-	for (unsigned w = 0; w < 200u; w++) {
+	for (unsigned w = 0; w < 300u; w++) {
 		slv_st = s[0x1090 / 4];
-		if (slv_st != 0) break;
+		if ((slv_st & 0x00fffffcu) != 0) break;
 		delay_for_interval(1, NSEC_PER_MSEC);
 	}
+	if ((slv_st & 0x00fffffcu) == 0 && (slv_st & 3u) != 0) {
+		say("VA SWR dev0 present (slv_st=%#x), pulsing auto-enumerator\n", slv_st);
+		s[0x0500 / 4] = 0u;
+		__builtin_arm_dsb(0xf);
+		delay_for_interval(2, NSEC_PER_MSEC);
+		s[0x0500 / 4] = 1u;
+		__builtin_arm_dsb(0xf);
+		for (unsigned w = 0; w < 200u; w++) {
+			slv_st = s[0x1090 / 4];
+			if ((slv_st & 0x00fffffcu) != 0) break;
+			delay_for_interval(1, NSEC_PER_MSEC);
+		}
+	}
 	say("VA SWR slave status %#x, dev-ids", slv_st);
-	for (unsigned m = 0; m < 5u; m++) {
-		say(" %u:%#x/%#x", m, s[(0x0530 + m * 8) / 4], s[(0x0534 + m * 8) / 4]);
+	for (unsigned m = 0; m < 11u; m++) {
+		uint32_t lo = s[(0x0530 + m * 8) / 4];
+		uint32_t hi = s[(0x0534 + m * 8) / 4];
+		if (m < 5u || lo != 0 || hi != 0) {
+			say(" %u:%#x/%#x", m, lo, hi);
+		}
 	}
 	say("\n");
 	unsigned wcd_dev = 0;
-	for (unsigned d = 1; d <= 5u; d++) {
+	for (unsigned d = 1; d <= 11u; d++) {
 		if (((slv_st >> (d * 2u)) & 3u) != 0) { wcd_dev = d; break; }
 	}
 	if (wcd_dev != 0 && v2) {

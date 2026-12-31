@@ -2,10 +2,12 @@
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #import <pthread.h>
+#import <stdatomic.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 
 @interface NSObject (SBDynamic)
@@ -17,35 +19,71 @@
 - (UIAlertController *)alertController;
 @end
 
-static NSString *const kReqPath = @"/private/var/tmp/hakios_prompt_req";
-static NSString *const kRespPath = @"/private/var/tmp/hakios_prompt_resp";
-static NSString *const kRespTmp = @"/private/var/tmp/hakios_prompt_resp.tmp";
-static BOOL gShowing = NO;
+static NSString *const kQueueDir = @"/private/var/tmp/hakios_prompt_q";
+static NSString *const kLogPath = @"/private/var/tmp/hakios_prompt.log";
+static const NSTimeInterval kStaleReqAgeSec = 180.0;
+static const NSTimeInterval kWatchdogSec = 190.0;
+
+static atomic_int gShowing = 0;
 static BOOL gConfigured = NO;
+static NSString *gActiveReqId = nil;
+static NSDictionary *gActivePayload = nil;
+static NSDate *gActiveStart = nil;
 static Class gAlertItemClass = Nil;
-static NSString *gAlertTitle = nil;
-static NSString *gAlertMessage = nil;
-static NSString *gAlertOk = nil;
-static NSString *gAlertCancel = nil;
 
 static void prompt_log(const char *fmt, ...) {
-    int fd = open("/private/var/tmp/hakios_prompt.log", 0x209, 0644);
-    if (fd < 0) return;
-    chmod("/private/var/tmp/hakios_prompt.log", 0666);
-    char buf[1024];
-    va_list ap; va_start(ap, fmt);
-    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    char body[960];
+    va_list ap;
+    va_start(ap, fmt);
+    int bn = vsnprintf(body, sizeof(body), fmt, ap);
     va_end(ap);
-    if (n > 0) write(fd, buf, (size_t)n);
-    close(fd);
+    if (bn <= 0) return;
+
+    char buf[1024];
+    int n = snprintf(buf, sizeof(buf), "prompt-v3[SpringBoard]: %s", body);
+    if (n <= 0) return;
+    if ((size_t)n >= sizeof(buf)) n = (int)sizeof(buf) - 1;
+
+    (void)write(STDERR_FILENO, buf, (size_t)n);
+    int fd = open(kLogPath.UTF8String, O_WRONLY | O_APPEND | O_CREAT, 0666);
+    if (fd >= 0) {
+        fchmod(fd, 0666);
+        (void)write(fd, buf, (size_t)n);
+        close(fd);
+    }
 }
 
-static void write_response(const char *resp) {
-    FILE *f = fopen(kRespTmp.UTF8String, "wb");
-    if (f) { fwrite(resp, 1, strlen(resp), f); fclose(f); }
-    rename(kRespTmp.UTF8String, kRespPath.UTF8String);
-    if (strncmp(resp, "confirm", 7) == 0) prompt_log("prompt response=confirm\n");
-    else prompt_log("prompt response=cancel\n");
+static void ensure_queue_dir(void) {
+    mkdir(kQueueDir.UTF8String, 0777);
+    chmod(kQueueDir.UTF8String, 0777);
+}
+
+static void write_json_response(NSString *reqId, NSString *action, NSString *password, NSString *reason) {
+    if (!reqId.length) return;
+    ensure_queue_dir();
+    NSString *respPath = [kQueueDir stringByAppendingPathComponent:[reqId stringByAppendingString:@".resp"]];
+    NSString *tmpPath = [respPath stringByAppendingString:@".tmp"];
+    NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithObject:(action ?: @"cancel") forKey:@"action"];
+    if (password.length) dict[@"password"] = password;
+    if (reason.length) dict[@"reason"] = reason;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:dict options:0 error:nil];
+    if (!data) return;
+    if ([data writeToFile:tmpPath options:0 error:nil]) {
+        chmod(tmpPath.UTF8String, 0666);
+        rename(tmpPath.UTF8String, respPath.UTF8String);
+    }
+    prompt_log("req=%s response=%s (%s)\n",
+               reqId.UTF8String,
+               (action ?: @"cancel").UTF8String,
+               (reason ?: @"ok").UTF8String);
+}
+
+static void reset_active_state(void) {
+    gConfigured = NO;
+    gActiveReqId = nil;
+    gActivePayload = nil;
+    gActiveStart = nil;
+    atomic_store(&gShowing, 0);
 }
 
 static void dismiss_prompt_item(id item) {
@@ -53,47 +91,74 @@ static void dismiss_prompt_item(id item) {
         id ctl = [(id)NSClassFromString(@"SBAlertItemsController") sharedInstance];
         if (ctl && [ctl respondsToSelector:NSSelectorFromString(@"deactivateAlertItem:")]) {
             [ctl deactivateAlertItem:item];
-            prompt_log("deactivateAlertItem sent\n");
         } else if (item && [item respondsToSelector:NSSelectorFromString(@"dismiss")]) {
             [item dismiss];
-            prompt_log("item dismiss sent\n");
         }
     } @catch (NSException *e) {
         prompt_log("dismiss exception %s\n", e.reason.UTF8String ?: "");
     }
-    gConfigured = NO;
-    gShowing = NO;
+    reset_active_state();
 }
+
+static BOOL hak_yes(id self, SEL _cmd) { (void)self; (void)_cmd; return YES; }
+static BOOL hak_no(id self, SEL _cmd) { (void)self; (void)_cmd; return NO; }
 
 static void hak_configure(id self, SEL _cmd, BOOL locked, BOOL requirePasscode) {
     (void)_cmd; (void)locked; (void)requirePasscode;
-    if (gConfigured) { prompt_log("configure called again (ignored)\n"); return; }
+    if (gConfigured) return;
     UIAlertController *alert = nil;
-    @try { alert = [self alertController]; } @catch (NSException *e) { prompt_log("alertController exception %s\n", e.reason.UTF8String ?: ""); }
-    prompt_log("configure called alert=%d class=%s\n", alert != nil, alert ? NSStringFromClass([alert class]).UTF8String : "(nil)");
-    if (!alert) return;
-    gConfigured = YES;
-    alert.title = gAlertTitle;
-    alert.message = gAlertMessage;
-    [alert addAction:[UIAlertAction actionWithTitle:gAlertCancel style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
-        write_response("cancel");
+    @try {
+        alert = [self alertController];
+    } @catch (NSException *e) {
+        prompt_log("alertController exception %s\n", e.reason.UTF8String ?: "");
+    }
+    if (!alert) {
+        prompt_log("req=%s alertController nil, failing safe\n", gActiveReqId.UTF8String ?: "?");
+        NSString *rid = gActiveReqId;
+        write_json_response(rid, @"cancel", nil, @"nil_alert_controller");
         dismiss_prompt_item(self);
+        return;
+    }
+    gConfigured = YES;
+    NSString *reqId = gActiveReqId;
+    NSDictionary *payload = gActivePayload;
+    NSString *title = [payload[@"title"] isKindOfClass:[NSString class]] ? payload[@"title"] : @"App Store";
+    NSString *body = [payload[@"body"] isKindOfClass:[NSString class]] ? payload[@"body"] : @"";
+    if (body.length > 1800) body = [[body substringToIndex:1800] stringByAppendingString:@"\n..."];
+    NSString *okLabel = [payload[@"ok"] isKindOfClass:[NSString class]] && ((NSString *)payload[@"ok"]).length ? payload[@"ok"] : @"好";
+    NSString *cancelLabel = [payload[@"cancel"] isKindOfClass:[NSString class]] && ((NSString *)payload[@"cancel"]).length ? payload[@"cancel"] : @"取消";
+    BOOL secure = [payload[@"secure"] boolValue];
+
+    alert.title = title;
+    alert.message = body;
+
+    __weak id weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:cancelLabel style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
+        (void)a;
+        write_json_response(reqId, @"cancel", nil, @"user");
+        dismiss_prompt_item(weakSelf);
     }]];
+
     [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.secureTextEntry = YES;
+        tf.secureTextEntry = secure;
         tf.placeholder = @"Apple ID 密码";
         tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
         tf.autocorrectionType = UITextAutocorrectionTypeNo;
         tf.textContentType = UITextContentTypePassword;
     }];
-    [alert addAction:[UIAlertAction actionWithTitle:gAlertOk style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        NSString *pw = alert.textFields.firstObject.text ?: @"";
-        NSString *resp = [@"confirm\n" stringByAppendingString:pw];
-        write_response(resp.UTF8String);
-        dismiss_prompt_item(self);
+
+    __weak UIAlertController *weakAlert = alert;
+    [alert addAction:[UIAlertAction actionWithTitle:okLabel style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        (void)a;
+        UIAlertController *sa = weakAlert;
+        NSString *pw = sa.textFields.firstObject.text ?: @"";
+        write_json_response(reqId, @"confirm", pw, @"user");
+        dismiss_prompt_item(weakSelf);
     }]];
+
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(350 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-        UITextField *tf = alert.textFields.firstObject;
+        UIAlertController *sa = weakAlert;
+        UITextField *tf = sa.textFields.firstObject;
         if (tf) [tf becomeFirstResponder];
     });
 }
@@ -101,72 +166,128 @@ static void hak_configure(id self, SEL _cmd, BOOL locked, BOOL requirePasscode) 
 static Class get_alert_item_class(void) {
     if (gAlertItemClass) return gAlertItemClass;
     Class base = NSClassFromString(@"SBAlertItem");
-    if (!base) { prompt_log("SBAlertItem missing\n"); return Nil; }
+    if (!base) {
+        prompt_log("SBAlertItem missing\n");
+        return Nil;
+    }
+    Class existing = NSClassFromString(@"HakiosPromptAlertItem");
+    if (existing) {
+        gAlertItemClass = existing;
+        return existing;
+    }
     Class cls = objc_allocateClassPair(base, "HakiosPromptAlertItem", 0);
-    if (!cls) { prompt_log("objc_allocateClassPair failed\n"); return Nil; }
+    if (!cls) {
+        prompt_log("objc_allocateClassPair failed\n");
+        return Nil;
+    }
     class_addMethod(cls, sel_registerName("configure:requirePasscodeForActions:"), (IMP)hak_configure, "v@:BB");
+    class_addMethod(cls, sel_registerName("shouldShowInLockScreen"), (IMP)hak_yes, "B@:");
+    class_addMethod(cls, sel_registerName("forcesModalAlertAppearance"), (IMP)hak_yes, "B@:");
+    class_addMethod(cls, sel_registerName("dismissOnLock"), (IMP)hak_no, "B@:");
     objc_registerClassPair(cls);
     gAlertItemClass = cls;
     return cls;
 }
 
-static void present_prompt(NSString *title, NSString *message, NSString *okLabel, NSString *cancelLabel) {
+static void present_request(NSString *reqId, NSDictionary *payload) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (gShowing) return;
-        gShowing = YES;
+        int expected = 0;
+        if (!atomic_compare_exchange_strong(&gShowing, &expected, 1)) return;
         gConfigured = NO;
-        gAlertTitle = title;
-        gAlertMessage = message;
-        gAlertOk = okLabel;
-        gAlertCancel = cancelLabel;
+        gActiveReqId = [reqId copy];
+        gActivePayload = [payload copy];
+        gActiveStart = [NSDate date];
+
         Class itemCls = get_alert_item_class();
         id ctl = nil;
-        @try { ctl = [(id)NSClassFromString(@"SBAlertItemsController") sharedInstance]; } @catch (NSException *e) {}
-        prompt_log("present alert item class=%d controller=%d\n", itemCls != Nil, ctl != nil);
-        if (!itemCls || !ctl) { gShowing = NO; return; }
+        @try {
+            ctl = [(id)NSClassFromString(@"SBAlertItemsController") sharedInstance];
+        } @catch (NSException *e) {}
+        if (!itemCls || !ctl) {
+            prompt_log("req=%s controller_missing itemCls=%d ctl=%d\n", reqId.UTF8String, itemCls != Nil, ctl != nil);
+            write_json_response(reqId, @"cancel", nil, @"controller_missing");
+            reset_active_state();
+            return;
+        }
         id item = [[(id)itemCls alloc] init];
         @try {
             if ([ctl respondsToSelector:NSSelectorFromString(@"activateAlertItem:")]) {
                 [ctl activateAlertItem:item];
-                prompt_log("activated via activateAlertItem:\n");
             } else if ([ctl respondsToSelector:NSSelectorFromString(@"activateAlertItem:animated:")]) {
                 [ctl activateAlertItem:item animated:YES];
-                prompt_log("activated via activateAlertItem:animated:\n");
             } else {
-                prompt_log("no activate selector on controller\n");
-                gShowing = NO;
+                write_json_response(reqId, @"cancel", nil, @"no_activate_sel");
+                reset_active_state();
+                return;
             }
+            prompt_log("req=%s alert activated\n", reqId.UTF8String);
         } @catch (NSException *e) {
-            prompt_log("activate exception %s\n", e.reason.UTF8String ?: "");
-            gShowing = NO;
+            prompt_log("req=%s activate exception %s\n", reqId.UTF8String, e.reason.UTF8String ?: "");
+            write_json_response(reqId, @"cancel", nil, @"activate_exception");
+            reset_active_state();
         }
     });
 }
 
 static void *prompt_thread(void *arg) {
     (void)arg;
-    NSString *last = nil;
+    ensure_queue_dir();
+    NSFileManager *fm = [NSFileManager defaultManager];
     for (;;) {
         usleep(150000);
-        if (![[NSFileManager defaultManager] fileExistsAtPath:kReqPath]) { last = nil; continue; }
-        if ([[NSFileManager defaultManager] fileExistsAtPath:kRespPath]) continue;
-        NSString *req = [NSString stringWithContentsOfFile:kReqPath encoding:NSUTF8StringEncoding error:nil];
-        if (req.length == 0) continue;
-        if ([req isEqualToString:last]) continue;
-        last = req;
-        NSArray<NSString *> *parts = [req componentsSeparatedByString:@"\n"];
-        NSString *cancelLabel = parts.count > 0 && parts[0].length ? parts[0] : @"取消";
-        NSString *okLabel = parts.count > 1 && parts[1].length ? parts[1] : @"好";
-        NSString *title = parts.count > 2 && parts[2].length ? parts[2] : @"App Store";
-        NSString *message = parts.count > 3 ? [[parts subarrayWithRange:NSMakeRange(3, parts.count - 3)] componentsJoinedByString:@"\n"] : @"";
-        if (message.length > 1800) message = [[message substringToIndex:1800] stringByAppendingString:@"\n..."];
-        present_prompt(title, message, okLabel, cancelLabel);
+        @autoreleasepool {
+            if (atomic_load(&gShowing)) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (atomic_load(&gShowing) && gActiveStart &&
+                        [[NSDate date] timeIntervalSinceDate:gActiveStart] > kWatchdogSec) {
+                        NSString *rid = gActiveReqId;
+                        prompt_log("req=%s watchdog triggered, resetting\n", rid.UTF8String ?: "?");
+                        write_json_response(rid, @"cancel", nil, @"watchdog");
+                        reset_active_state();
+                    }
+                });
+                continue;
+            }
+            NSArray<NSString *> *files = [fm contentsOfDirectoryAtPath:kQueueDir error:nil];
+            if (!files.count) continue;
+            NSMutableArray<NSString *> *reqs = [NSMutableArray array];
+            for (NSString *fn in files) {
+                if ([fn hasSuffix:@".req"]) [reqs addObject:fn];
+            }
+            if (!reqs.count) continue;
+            [reqs sortUsingSelector:@selector(compare:)];
+
+            NSString *fn = reqs.firstObject;
+            NSString *reqId = [fn stringByDeletingPathExtension];
+            NSString *reqPath = [kQueueDir stringByAppendingPathComponent:fn];
+            NSData *data = [NSData dataWithContentsOfFile:reqPath];
+            unlink(reqPath.UTF8String);
+            if (!data.length) {
+                write_json_response(reqId, @"cancel", nil, @"empty_req");
+                continue;
+            }
+            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if (![obj isKindOfClass:[NSDictionary class]]) {
+                write_json_response(reqId, @"cancel", nil, @"bad_json");
+                continue;
+            }
+            NSDictionary *payload = (NSDictionary *)obj;
+            double createdAt = [payload[@"createdAt"] doubleValue];
+            double now = [[NSDate date] timeIntervalSince1970];
+            if (createdAt > 0 && (now - createdAt) > kStaleReqAgeSec) {
+                write_json_response(reqId, @"cancel", nil, @"stale_req");
+                continue;
+            }
+            present_request(reqId, payload);
+        }
     }
     return NULL;
 }
 
-__attribute__((constructor)) static void prompt_init(void) {
-    prompt_log("prompt init pid=%d\n", getpid());
+__attribute__((constructor))
+static void prompt_init(void) {
+    ensure_queue_dir();
+    prompt_log("init pid=%d (FIFO queue + atomic state + watchdog)\n", getpid());
     pthread_t th;
     pthread_create(&th, NULL, prompt_thread, NULL);
 }
