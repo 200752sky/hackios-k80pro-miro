@@ -9,10 +9,9 @@ import sys
 
 HERE = Path(__file__).resolve().parents[1]
 PATCH = HERE / "patches-local"
-LATEST = PATCH / "current-20261222"
-K90_TIP = PATCH / "k90-tip-20261228"
-KERNEL = "daf2267c416934b8ab435173d9bc92c19331e5e8"
-USER = "5b29b509a979ef0568d2f70d51c73580ba8e8a07"
+MIRO_V0315 = PATCH / "miro-v0315"
+KERNEL = "1ddda4fb6aae893c7ec7a99844e220931d760dad"
+USER = "e86a9ced6d8d98337d394458490008cd1b43614b"
 
 
 def run(folder, *cmd):
@@ -34,12 +33,9 @@ def copy_text(src, dst):
 
 
 def overlay(kernel):
-    # K90 tip + the K80-on-tip overlay: xnu/xnu26/tools carry the K80 board
-    # adaptations merged onto the latest K90 kernel sources; xnu-src/ carries the
-    # merged bsd/conf/files (K90 tip + miro's FTS/pk entries) laid over apply.sh's tree.
-    shutil.copytree(K90_TIP / "kernel", kernel, dirs_exist_ok=True, copy_function=copy_text)
+    # Clean K90 v0.3.15 baseline + minimal K80 Pro (miro) hardware adaptation overlay.
+    shutil.copytree(MIRO_V0315 / "kernel", kernel, dirs_exist_ok=True, copy_function=copy_text)
     run(kernel, "bash", "xnu26/apply.sh")
-    shutil.copytree(K90_TIP / "xnu-src", kernel / "xnu-src", dirs_exist_ok=True, copy_function=copy_text)
 
 
 def prepare(config):
@@ -53,7 +49,7 @@ def prepare(config):
     clone(kernel, "hackios-xnu-kernel", KERNEL, "MIRO_KERNEL_URL")
     clone(user, "hackios-xnu-userland", USER, "MIRO_USERLAND_URL")
     overlay(kernel)
-    shutil.copytree(LATEST / "userland", user / "userland", dirs_exist_ok=True)
+    shutil.copytree(MIRO_V0315 / "userland", user / "userland", dirs_exist_ok=True, copy_function=copy_text)
     print("Prepared", kernel, user)
 
 
