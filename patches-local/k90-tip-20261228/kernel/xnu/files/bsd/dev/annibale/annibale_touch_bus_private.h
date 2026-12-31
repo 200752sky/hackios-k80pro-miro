@@ -515,4 +515,40 @@ bitbang_transfer(const uint8_t *tx, uint8_t *rx, uint32_t length)
 	return true;
 }
 
+static bool
+bitbang_transfer_split(const uint8_t *hdr, uint32_t hdr_len, uint8_t *rx, uint32_t rx_len)
+{
+	volatile uint32_t *clk = bitbang_clk_io, *out = bitbang_out_io, *in = bitbang_in_io;
+
+	gpio_set(PIN_CS, false);
+	for (uint32_t i = 0; i < hdr_len; i++) {
+		uint8_t o = hdr[i];
+		for (int bit = 7; bit >= 0; bit--) {
+			*out = (o >> bit & 1) ? 2 : 0;
+			*clk = 2;
+			*clk = 0;
+		}
+	}
+	/* Hold MOSI low (0) once for the entire payload read and use the unrolled RX loop. */
+	*out = 0;
+	for (uint32_t i = 0; i < rx_len; i++) {
+		uint8_t v;
+
+		*clk = 2; v = (uint8_t)((*in & 1) << 7);
+		*clk = 0; *clk = 2; v |= (uint8_t)((*in & 1) << 6);
+		*clk = 0; *clk = 2; v |= (uint8_t)((*in & 1) << 5);
+		*clk = 0; *clk = 2; v |= (uint8_t)((*in & 1) << 4);
+		*clk = 0; *clk = 2; v |= (uint8_t)((*in & 1) << 3);
+		*clk = 0; *clk = 2; v |= (uint8_t)((*in & 1) << 2);
+		*clk = 0; *clk = 2; v |= (uint8_t)((*in & 1) << 1);
+		*clk = 0; *clk = 2; v |= (uint8_t)(*in & 1);
+		*clk = 0;
+		if (rx) {
+			rx[i] = v;
+		}
+	}
+	gpio_set(PIN_CS, true);
+	return true;
+}
+
 static bool (*spi_transfer)(const uint8_t *tx, uint8_t *rx, uint32_t length);

@@ -106,7 +106,7 @@ struct fts_peak {
 };
 
 /* FocalTech SPI framing: { reg, ctrl, len_hi, len_lo }, three dummy bytes, then the payload;
- * a read of len bytes transfers 4 + 3 + len and takes the payload from rx + 7. */
+ * when on bit-banged SPI, send the 7-byte header then read payload via the fast unrolled RX loop. */
 static bool
 fts_read(uint8_t reg, uint8_t ctrl, uint8_t *data, uint32_t length)
 {
@@ -120,6 +120,9 @@ fts_read(uint8_t reg, uint8_t ctrl, uint8_t *data, uint32_t length)
 	fts_tx[2] = (uint8_t)(length >> 8);
 	fts_tx[3] = (uint8_t)length;
 	fts_tx[4] = fts_tx[5] = fts_tx[6] = 0;
+	if (spi_transfer == bitbang_transfer) {
+		return bitbang_transfer_split(fts_tx, 7, data, length);
+	}
 	memset(fts_tx + 7, 0, length);
 	if (!spi_transfer(fts_tx, fts_rx, total)) {
 		return false;
@@ -306,6 +309,16 @@ fts_start_down(uint32_t id, const struct fts_peak *p)
 	seen.touches++;
 	seen.last_x = p->x; seen.last_y = p->y;
 	if (fts_debug) printf("fts: slot %u down at %u,%u (nodes %u weight %u)\n", id, p->x, p->y, p->nodes, p->weight);
+	static uint32_t hdr_dumped;
+	if (hdr_dumped < 3u) {
+		hdr_dumped++;
+		printf("fts: touch hdr#%u (x=%u y=%u): %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x | %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x %02x%02x\n",
+		    hdr_dumped, p->x, p->y,
+		    fts_map[0], fts_map[1], fts_map[2], fts_map[3], fts_map[4], fts_map[5], fts_map[6], fts_map[7],
+		    fts_map[8], fts_map[9], fts_map[10], fts_map[11], fts_map[12], fts_map[13], fts_map[14], fts_map[15],
+		    fts_map[16], fts_map[17], fts_map[18], fts_map[19], fts_map[20], fts_map[21], fts_map[22], fts_map[23],
+		    fts_map[24], fts_map[25], fts_map[26], fts_map[27], fts_map[28], fts_map[29], fts_map[30], fts_map[31]);
+	}
 }
 
 static void
@@ -797,21 +810,16 @@ fts_thread(__unused void *parameter, __unused wait_result_t result)
 			wr(GPIO_INTR_STATUS(PIN_INT), 0);
 			waiting = true;
 		}
-		if (waiting) {
+		bool active_now = fts_any_contact_down() || sched.in_active;
+		if (waiting || active_now || looked - last_poll_us >= FTS_FALLBACK_US) {
 			chip_poll();
 			read_at = micros_now();
 			last_poll_us = read_at;
 			reads++;
 			reading += read_at - looked;
-			if (latency) {
+			if (waiting && latency) {
 				annibale_tl("tl: c before %llu seen %llu read %llu\n", before, looked, read_at);
 			}
-		} else if (looked - last_poll_us >= FTS_FALLBACK_US) {
-			chip_poll();
-			read_at = micros_now();
-			last_poll_us = read_at;
-			reads++;
-			reading += read_at - looked;
 		}
 		before = looked;
 		if (read_at - last_status_us >= 60000000ULL) {
